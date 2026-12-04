@@ -1,11 +1,15 @@
 """The fields of "Create with Essentials": checks, and the options that they produce."""
 import ipaddress
+import os
 import re
 
 WS_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{1,64}")
 DEFAULT_NETWORK = "10.8.0.0/24"
 DEFAULT_PORT = "1194"
 MIN_PREFIX, MAX_PREFIX = 16, 30
+# The ML-DSA levels for noirvpn clients only: the CA and server key, and the key of new clients.
+NOIR_KEY_TYPES = {"mldsa87": "mldsa65", "mldsa65": "mldsa65", "mldsa44": "mldsa44"}
+DEFAULT_NOIR_KEY_TYPE = "mldsa87"
 
 # transport: (proto option, proto of the external address)
 COMPAT = {"udp": ("udp", "udp"), "tcp": ("tcp-server", "tcp")}
@@ -58,11 +62,26 @@ def _network_of(text):
         return DEFAULT_NETWORK
 
 
+def check_outer_paths(cert, key):
+    """The certificate and key files of the outer TLS as (cert, key). Raises ValueError."""
+    cert, key = (cert or "").strip(), (key or "").strip()
+    if not cert or not key:
+        raise ValueError("Enter the certificate and key files of the outer TLS, or tick "
+                         "Create a self-signed outer TLS certificate.")
+    for path in (cert, key):
+        if not os.path.isabs(path) or len(path) > 4096:
+            raise ValueError("Write the full path of each outer TLS file, for example "
+                             "/etc/letsencrypt/live/vpn.example.com/fullchain.pem.")
+    return cert, key
+
+
 def parse(form, name):
     """Read the essential fields of a posted form.
 
     Returns a dict with: port, host, public_port, network (two words), proto (option value),
-    ext_proto (udp, tcp or tls), ws (path or ""). Raises ValueError with a text for the user.
+    ext_proto (udp, tcp or tls), ws (path or ""), key_type, client_key_type, and outer_cert and
+    outer_key: the own files of the outer TLS, or "" for a self-signed certificate. Raises
+    ValueError with a text for the user.
     """
     port = check_port(form.get("e.port") or DEFAULT_PORT, "The listen port")
     host = (form.get("e.host") or "").strip()
@@ -81,12 +100,24 @@ def parse(form, name):
     ws = ""
     if mode == "noir" and key == "ws":
         ws = check_ws_path(form.get("e.ws_path") or default_ws_path(name))
+    # Stock OpenVPN clients cannot use ML-DSA keys, so that choice keeps the legacy type.
+    kt = ckt = "ed25519"
+    if mode == "noir":
+        kt = form.get("e.key_type") or DEFAULT_NOIR_KEY_TYPE
+        if kt not in NOIR_KEY_TYPES:
+            raise ValueError("Choose ML-DSA-87, ML-DSA-65 or ML-DSA-44 as the key type.")
+        ckt = NOIR_KEY_TYPES[kt]
+    outer_cert = outer_key = ""
+    if ext_proto == "tls" and form.get("e.outer_self") not in ("on", "1"):
+        outer_cert, outer_key = check_outer_paths(form.get("e.outer_cert"), form.get("e.outer_key"))
     return {"port": port, "host": host, "public_port": public_port, "network": network,
-            "proto": proto, "ext_proto": ext_proto, "ws": ws}
+            "proto": proto, "ext_proto": ext_proto, "ws": ws, "key_type": kt, "client_key_type": ckt,
+            "outer_cert": outer_cert, "outer_key": outer_key}
 
 
 def defaults(name="server"):
     """The values that the form shows at first."""
     return {"e.port": DEFAULT_PORT, "e.host": "", "e.public_port": "", "e.network": DEFAULT_NETWORK,
             "e.clients": "compat", "e.compat_transport": "udp", "e.noir_transport": "udp",
-            "e.ws_path": default_ws_path(name)}
+            "e.ws_path": default_ws_path(name), "e.key_type": DEFAULT_NOIR_KEY_TYPE,
+            "e.outer_self": "on", "e.outer_cert": "", "e.outer_key": ""}

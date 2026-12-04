@@ -159,6 +159,28 @@ class ConfigFormTest(unittest.TestCase):
         self.assertRegex(h, r'id="v-tls" name="v.tls" class="toggle" checked>')
         self.assertNotRegex(self.html, r'id="v-tls" name="v.tls" class="toggle" checked>')
 
+    def test_outer_box_on_new_server_page_only(self):
+        self.assertNotIn("outer_self", self.html)
+        vals = optforms.defaults("srv", "/etc/x")
+        for state, mark in ((True, " checked>"), (False, ">")):
+            h = views.option_fields(self.options, vals, outer_self=state)
+            block = h[h.index('class="indent tls-block"'):]
+            self.assertIn('id="v-outer-self" name="v.outer_self" value="on" class="outerbox"' + mark, block)
+            files = block.index('class="outer-files"')
+            self.assertLess(block.index('name="v.outer_self"'), files)
+            self.assertLess(files, block.index('name="o.tls-transport-cert"'))
+            self.assertLess(block.index('name="o.tls-transport-key"'), block.index('name="o.tls-transport-ws"'))
+            self.assertLess(block.index('name="o.tls-transport-key"'), block.index('name="o.tls-transport-accept-tcp"'))
+
+    def test_outer_cert_info_on_config_page(self):
+        vals = {"proto": [["tls-server"]], "tls-transport-cert": [["/x/transport.crt"]]}
+        certs = {"tls-transport-cert": ([[("Subject", "CN=front.example")]], "")}
+        h = views.option_fields(self.options, vals, certs)
+        block = h[h.index('class="indent tls-block"'):]
+        self.assertIn('id="i-tls-transport-cert" class="infobox"', block)
+        self.assertIn("CN=front.example", block)
+        self.assertIn("tls-transport-cert", store.CERT_INFO_OPTIONS)
+
     def test_dco_checkbox(self):
         panel = self.html[self.html.index('id="panel-datapath"'):self.html.index('id="panel-bus"')]
         self.assertIn('name="v.dco"', panel)
@@ -314,6 +336,21 @@ class ExternalIniTest(helpers.TmpCase):
             st.tearDown()
 
 
+class KeyTypeSelectTest(unittest.TestCase):
+    def test_defaults_and_legacy_labels(self):
+        h = views.key_type_select(None)
+        self.assertRegex(h, r'<option value="mldsa87" selected>ML-DSA-87</option>')
+        self.assertRegex(h, r'name="client_key_type">.*<option value="mldsa65" selected>ML-DSA-65</option>')
+        self.assertLess(h.index('value="mldsa87"'), h.index('value="mldsa44"'))
+        self.assertIn(">Ed25519 (legacy)<", h)
+        self.assertIn(">EC P-256 (legacy)<", h)
+
+    def test_current_values_are_selected(self):
+        h = views.key_type_select("ed25519", "ec-p256")
+        self.assertIn('<option value="ed25519" selected>', h)
+        self.assertIn('<option value="ec-p256" selected>', h)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -375,3 +412,25 @@ class NavbarTest(unittest.TestCase):
 
     def test_card_headings_have_a_rule(self):
         self.assertRegex(helpers.css(), r"\.card h3 \{ border-bottom: 1px solid var\(--line\); padding-bottom: 6px;")
+
+
+class CertFieldTest(unittest.TestCase):
+    OPT = {"name": "cert", "label": "Server certificate", "note": "", "max": 1, "min": 1, "repeat": False}
+
+    def test_info_block_below_the_field(self):
+        info = ([[("Subject", "CN=vpn.example"), ("Key", "ML-DSA-87")]], "")
+        h = views.field_html(self.OPT, {"cert": [["/etc/x/server.crt"]]}, info)
+        self.assertLess(h.index('class="infobox"'), h.index('class="frow"'))
+        self.assertLess(h.index('class="infobtn"'), h.index('class="certinfo"'))
+        self.assertIn('value="/etc/x/server.crt"', h)
+        self.assertIn("<tr><th>Subject</th><td class=\"mono\">CN=vpn.example</td></tr>", h)
+        self.assertNotIn("Certificate 1 of", h)
+        two = ([[("Subject", "a")], [("Subject", "b")]], "")
+        self.assertIn("Certificate 2 of 2", views.field_html(self.OPT, {}, two))
+        bad = views.field_html(self.OPT, {}, ([], "Cannot read the file: <x>"))
+        self.assertIn('<p class="muted">Cannot read the file: &lt;x&gt;</p>', bad)
+
+    def test_no_info_keeps_the_plain_field(self):
+        h = views.field_html(self.OPT, {"cert": [["/etc/x/server.crt"]]})
+        self.assertNotIn("infobtn", h)
+        self.assertIn('<label class="frow">', h)

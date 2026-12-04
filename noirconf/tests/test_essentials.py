@@ -6,6 +6,7 @@ import helpers
 import essentials
 import fixtures
 import ovpnconf
+import pki
 import store
 import views
 
@@ -23,7 +24,8 @@ COMBOS = [
 
 def ess_form(**over):
     f = {"e.port": "1194", "e.host": "vpn.example.com", "e.public_port": "", "e.network": "10.8.0.0/24",
-         "e.clients": "compat", "e.compat_transport": "udp", "e.noir_transport": "udp"}
+         "e.clients": "compat", "e.compat_transport": "udp", "e.noir_transport": "udp",
+         "e.outer_self": "on"}
     f.update(over)
     return f
 
@@ -71,6 +73,42 @@ class ParseTest(unittest.TestCase):
         e = essentials.parse(ess_form(**{"e.clients": "noir", "e.noir_transport": "tls", "e.ws_path": "/bad .."}), "srv")
         self.assertEqual(e["ws"], "")
 
+    def test_outer_files(self):
+        tls = {"e.clients": "noir", "e.noir_transport": "tls"}
+        e = essentials.parse(ess_form(**tls), "srv")
+        self.assertEqual((e["outer_cert"], e["outer_key"]), ("", ""))
+        # Unticked, the box needs both files with full paths.
+        off = dict(tls, **{"e.outer_self": ""})
+        for cert, key in (("", ""), ("/a.crt", ""), ("", "/a.key"), ("a.crt", "/a.key"), ("/a.crt", "a.key")):
+            with self.assertRaises(ValueError, msg=(cert, key)):
+                essentials.parse(ess_form(**dict(off, **{"e.outer_cert": cert, "e.outer_key": key})), "srv")
+        for t in ("tls", "ws"):
+            e = essentials.parse(ess_form(**dict(off, **{"e.noir_transport": t, "e.outer_cert": " /a.crt ",
+                                                         "e.outer_key": "/a.key"})), "srv")
+            self.assertEqual((e["outer_cert"], e["outer_key"]), ("/a.crt", "/a.key"))
+        # Other transports have no outer TLS.
+        e = essentials.parse(ess_form(**dict(off, **{"e.noir_transport": "udp"})), "srv")
+        self.assertEqual((e["outer_cert"], e["outer_key"]), ("", ""))
+
+    def test_outer_box(self):
+        h = views.create_form_html({"groups": []}, {}, "", "srv", ess=essentials.defaults("srv"))
+        noir = h.split('class="indent tg-noir"')[1]
+        self.assertIn('<div class="outer-tls"><input type="checkbox" id="e-outer-self" name="e.outer_self" '
+                      'value="on" class="outerbox" checked>', noir)
+        self.assertLess(noir.index('class="outerbox"'), noir.index('class="outer-files"'))
+        self.assertLess(noir.index('class="outer-files"'), noir.index('name="e.outer_cert"'))
+        self.assertIn('name="e.outer_key"', noir)
+        ess = dict(essentials.defaults("srv"), **{"e.outer_self": "", "e.outer_cert": "/x/f.pem",
+                                                   "e.outer_key": "/x/k.pem"})
+        h = views.create_form_html({"groups": []}, {}, "", "srv", ess=ess)
+        self.assertIn('class="outerbox">', h)
+        self.assertIn('name="e.outer_cert" value="/x/f.pem"', h)
+        self.assertIn('name="e.outer_key" value="/x/k.pem"', h)
+        css = helpers.css()
+        self.assertIn("#nt-tls:checked ~ .outer-tls, #nt-ws:checked ~ .outer-tls { display: block; }", css)
+        self.assertIn(".outerbox:not(:checked) ~ .outer-files { display: block; }", css)
+        self.assertRegex(css, r"\.outer-files \{ display: none;")
+
     def test_compat_has_no_tls(self):
         for t in ("tls", "ws"):
             with self.assertRaises(ValueError):
@@ -89,8 +127,18 @@ class ParseTest(unittest.TestCase):
         self.assertIn("Create with Essentials", h)
         self.assertLess(h.index("Create with Essentials"), h.index('name="name"'))
         self.assertIn('value="10.8.0.0/24"', h)
-        self.assertIn("Key type: <b>Ed25519</b>", h)
-        self.assertNotIn('name="e.key_type"', h)
+        # The key type line follows the Clients choice: Ed25519, or a choice of ML-DSA levels.
+        self.assertIn('<p class="fixed kt-compat">Key type: <b>Ed25519</b> (legacy)</p>', h)
+        self.assertRegex(h, r'<label class="kt-noir">Key type<select name="e.key_type" class="short">'
+                            r'<option value="mldsa87" selected>ML-DSA-87</option>'
+                            r'<option value="mldsa65">ML-DSA-65</option><option value="mldsa44">ML-DSA-44</option></select>')
+        self.assertLess(h.index('id="c-noir"'), h.index('name="e.key_type"'))
+        h = views.create_form_html({"groups": []}, {}, "", "srv",
+                                   ess=dict(essentials.defaults("srv"), **{"e.key_type": "mldsa44"}))
+        self.assertIn('<option value="mldsa44" selected>', h)
+        css = helpers.css()
+        self.assertIn(".clients:has(#c-compat:checked) .kt-noir, .clients:has(#c-noir:checked) .kt-compat "
+                      "{ display: none; }", css)
         self.assertIn('name="e.compat_transport" value="udp" checked', h)
         self.assertNotIn('value="tls"', h.split('class="indent tg-compat"')[1].split('class="indent tg-noir"')[0])
         self.assertIn('name="e.noir_transport" value="ws"', h)
@@ -149,7 +197,10 @@ class CreateEssentialsTest(fixtures.StoreCase):
                 p = self.store.paths(name)
                 for f in ("accounts.conf", "peers", "tls-crypt.key", "noirconf.ini"):
                     self.assertTrue(os.path.exists(os.path.join(p.data, f)), f)
-                self.assertEqual(self.store.key_type(name), "ed25519")
+                # Stock OpenVPN clients cannot use ML-DSA keys.
+                noir = fields["e.clients"] == "noir"
+                self.assertEqual(self.store.key_type(name), "mldsa87" if noir else "ed25519")
+                self.assertEqual(self.store.client_key_type(name), "mldsa65" if noir else "ed25519")
                 ext = self.store.externals(name)
                 self.assertEqual(len(ext), 1)
                 self.assertEqual(tuple(ext[0]), ("vpn.example.com", "1194", ext_proto))
@@ -168,6 +219,64 @@ class CreateEssentialsTest(fixtures.StoreCase):
                     f.write(prof)
                 ok, out = self.store.check_config(pf)
                 self.assertTrue(ok, "profile: " + out)
+                # A tls listener of an ML-DSA server gets its own EC outer certificate, and the
+                # profile pins it.
+                if proto == "tls-server":
+                    self.assertEqual(cfg.first("tls-transport-cert"), [p.transport_crt])
+                    self.assertEqual(cfg.first("tls-transport-key"), [p.transport_key])
+                    self.assertTrue(pki.cert_fits_outer_tls(p.transport_crt))
+                    with open(p.transport_crt) as f:
+                        pin = pki.pin_from_pem(f.read())
+                    self.assertIn("tls-transport-pin %s\n" % pin, prof)
+                else:
+                    self.assertIsNone(cfg.first("tls-transport-cert"))
+                    self.assertFalse(os.path.exists(p.transport_crt))
+                    self.assertNotIn("tls-transport-pin", prof)
+
+    def test_own_outer_files(self):
+        crt, key = os.path.join(self.tmp, "own.crt"), os.path.join(self.tmp, "own.key")
+        pki.make_self_signed(crt, key, "vpn.example.com", ["vpn.example.com"])
+        own = {"e.clients": "noir", "e.noir_transport": "tls", "e.outer_self": "", "e.outer_cert": crt,
+               "e.outer_key": key}
+        cfg = ovpnconf.Config.parse(self.store.create_essentials("srv", ess_form(**own)))
+        p = self.store.paths("srv")
+        self.assertEqual(cfg.first("tls-transport-cert"), [crt])
+        self.assertEqual(cfg.first("tls-transport-key"), [key])
+        self.assertFalse(os.path.exists(p.transport_crt))
+        self.store.add_user("srv", "alice")
+        _, prof = self.store.build_profile("srv", "alice", None, "generate", "")
+        with open(crt) as f:
+            self.assertIn("tls-transport-pin %s\n" % pki.pin_from_pem(f.read()), prof)
+        # Files that the daemon cannot use leave nothing behind.
+        other_key = os.path.join(self.tmp, "other.key")
+        pki.make_self_signed(os.path.join(self.tmp, "other.crt"), other_key, "x", ["x"])
+        for over, want in [({"e.outer_key": other_key}, "does not belong"),
+                           ({"e.outer_cert": crt + ".none"}, "does not exist"),
+                           ({"e.outer_cert": p.pki + "/server.crt", "e.outer_key": p.pki + "/server.key"},
+                            "ECDSA or RSA"),
+                           ({"e.outer_cert": "own.crt"}, "full path")]:
+            with self.assertRaises(store.StoreError, msg=str(over)) as cm:
+                self.store.create_essentials("bad", ess_form(**dict(own, **over)))
+            self.assertIn(want, str(cm.exception))
+            self.assertFalse(os.path.exists(self.store.paths("bad").data))
+            self.assertFalse(os.path.exists(self.store.paths("bad").conf))
+
+    def test_noir_key_levels(self):
+        for kt, ckt in (("mldsa87", "mldsa65"), ("mldsa65", "mldsa65"), ("mldsa44", "mldsa44")):
+            with self.subTest(kt=kt):
+                name = "k-" + kt
+                self.store.create_essentials(name, ess_form(**{"e.clients": "noir", "e.key_type": kt}))
+                self.assertEqual((self.store.key_type(name), self.store.client_key_type(name)), (kt, ckt))
+                with open(os.path.join(self.store.paths(name).pki, "server.crt")) as f:
+                    text = subprocess.run(["openssl", "x509", "-noout", "-text"], input=f.read(),
+                                          capture_output=True, text=True).stdout
+                self.assertIn("Public Key Algorithm: ML-DSA-%s" % kt[-2:], text)
+        # the level does not apply to OpenVPN compatible clients, whose select is hidden but still posted
+        self.store.create_essentials("compat", ess_form(**{"e.key_type": "mldsa44"}))
+        self.assertEqual(self.store.key_type("compat"), "ed25519")
+        with self.assertRaises(store.StoreError):
+            self.store.create_essentials("bad", ess_form(**{"e.clients": "noir", "e.key_type": "ed25519"}))
+        self.assertFalse(os.path.exists(self.store.paths("bad").data))
 
     def test_ports_and_network(self):
         text = self.store.create_essentials(
@@ -235,6 +344,8 @@ class IniTest(helpers.TmpCase):
                     "remote.2 = b.example 443 tls\nremote.3 = c.example 80 tcp\n")
         self.assertEqual(store.read_clients(p), "openvpn")
         self.assertEqual(store.read_key_type(p), "ec-p256")
+        # no client-key-type line: the clients keep the key type of the server
+        self.assertEqual(store.read_client_key_type(p), "ec-p256")
         got = store.read_externals(p)
         self.assertEqual([tuple(x) for x in got], [("vpn.example.com", "1194", "udp"),
                                                     ("b.example", "443", "tls"), ("c.example", "80", "tcp")])

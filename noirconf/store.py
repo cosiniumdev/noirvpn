@@ -3,7 +3,8 @@
 Layout under the etc folder:
 
     NAME.conf              the daemon config
-    NAME/pki/              CA and server certificate
+    NAME/pki/              CA, server certificate, and transport.crt, the self-signed
+                           certificate of the outer TLS
     NAME/tls-crypt.key     control channel key
     NAME/accounts.conf     users and keys
     NAME/peers             generated peers file
@@ -37,6 +38,8 @@ PROTO_ALIASES = {"udp": "udp", "udp4": "udp", "udp6": "udp",
                  "tcp": "tcp", "tcp-server": "tcp", "tcp4-server": "tcp", "tcp6-server": "tcp",
                  "tls": "tls", "tls-server": "tls", "tls4-server": "tls", "tls6-server": "tls"}
 PROFILE_PROTO = {"udp": "udp", "tcp": "tcp-client", "tls": "tls-client"}
+# Options whose certificates the Config page can show.
+CERT_INFO_OPTIONS = ("ca", "cert", "tls-transport-cert")
 HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
 
@@ -66,6 +69,8 @@ class Paths:
         self.conf = os.path.join(etc, name + ".conf")
         self.data = os.path.join(etc, name)
         self.pki = os.path.join(self.data, "pki")
+        self.transport_crt = os.path.join(self.pki, "transport.crt")
+        self.transport_key = os.path.join(self.pki, "transport.key")
         self.tls_crypt = os.path.join(self.data, "tls-crypt.key")
         self.accounts = os.path.join(self.data, "accounts.conf")
         self.peers = os.path.join(self.data, "peers")
@@ -185,6 +190,13 @@ def read_key_type(paths):
     return kt if kt in pki.KEY_TYPES else pki.DEFAULT_KEY_TYPE
 
 
+def read_client_key_type(paths):
+    """The key of new client certificates. A server that has no such line keeps its key type."""
+    cp = _read_ini(paths)
+    kt = cp.get("server", "client-key-type", fallback="").strip()
+    return kt if kt in pki.KEY_TYPES else read_key_type(paths)
+
+
 CLIENT_MODES = ("openvpn", "noirvpn")
 
 
@@ -206,17 +218,20 @@ def read_externals(paths):
     return out
 
 
-def write_externals(paths, items, key_type=None, clients=None):
-    """Write noirconf.ini: the key type for new keys, the clients hint and the external addresses."""
+def write_externals(paths, items, key_type=None, clients=None, client_key_type=None):
+    """Write noirconf.ini: the key types for new keys, the clients hint and the external addresses."""
     if key_type is None:
         key_type = read_key_type(paths)
+    if client_key_type is None:
+        client_key_type = read_client_key_type(paths)
     if clients is None:
         clients = read_clients(paths)
     pki.check_key_type(key_type)
+    pki.check_key_type(client_key_type)
     if clients not in CLIENT_MODES:
         raise StoreError("the clients value is openvpn or noirvpn")
     lines = ["# Settings of noirconf for this server.", "[server]", "key-type = %s" % key_type,
-             "clients = %s" % clients, "", "[external]"]
+             "client-key-type = %s" % client_key_type, "clients = %s" % clients, "", "[external]"]
     for i, t in enumerate(items, 1):
         lines.append("remote.%d = %s" % (i, externals_text([t])))
     fsutil.atomic_write(paths.ini, "\n".join(lines) + "\n", mode=0o640, group=True)
@@ -325,8 +340,89 @@ class Store:
         old = fsutil.read_text(p.conf, default="")
         cfg = ovpnconf.Config.parse(old)
         values, errors = optforms.parse_form(form, self.opts, cfg)
+        if not errors and optforms.tls_on_values(values):
+            cert, key = outer_paths(values)
+            if cert and (cert, key) != outer_paths(optforms.values_from_config(cfg, self.opts)):
+                problem = outer_files_problem(cert, key)
+                if problem:
+                    errors.append(problem)
+        if not errors and self.managed(name):
+            try:
+                self.outer_identity(name, values)
+            except pki.PkiError as e:
+                errors.append("cannot create the outer TLS certificate: %s" % e)
         optforms.apply_values(cfg, values, self.opts)
         return cfg.render(), old, errors
+
+    def outer_identity(self, name, values, self_signed=None):
+        """Point the outer TLS of a tls-server listener at NAME/pki/transport.crt and .key.
+
+        This applies only when the values have such a listener and no tls-transport-cert.
+        self_signed=True: always. None: only when the server key is ML-DSA or Ed25519, because
+        a middlebox can refuse those keys and the daemon refuses ML-DSA on the outer TLS.
+        False: never, and such a server key raises StoreError.
+        Creates the files when missing. Returns True when it changed the values.
+        """
+        if not optforms.tls_on_values(values) or values.get("tls-transport-cert"):
+            return False
+        p = self.paths(name)
+        if not self_signed:
+            cert = (values.get("cert") or [[os.path.join(p.pki, "server.crt")]])[0][0]
+            if not os.path.isfile(cert) or pki.cert_fits_outer_tls(cert):
+                return False
+            if self_signed is False:
+                raise StoreError("The outer TLS needs an ECDSA or RSA certificate, and the server key "
+                                 "is ML-DSA or Ed25519. Tick Create a self-signed outer TLS "
+                                 "certificate, or give the certificate and key files.")
+        if not (os.path.isfile(p.transport_crt) and os.path.isfile(p.transport_key)):
+            hosts = [e[0] for e in read_externals(p)] or [name]
+            pki.make_self_signed(p.transport_crt, p.transport_key, hosts[0], hosts,
+                                 days=pki.SERVER_DAYS,
+                                 mode_key=0o640 if fsutil.daemon_gid() is not None else 0o600,
+                                 group=True)
+            log.info("created the outer TLS certificate %s", p.transport_crt)
+        values["tls-transport-cert"] = [[p.transport_crt]]
+        values["tls-transport-key"] = [[p.transport_key]]
+        return True
+
+    def transport_pin(self, name):
+        """The tls-transport-pin of the profiles, or "" when the outer TLS uses the server key."""
+        cfg = self.read_config(name)
+        outer = self._pem_of(cfg, "tls-transport-cert")
+        inner = self._pem_of(cfg, "cert")
+        if not outer:
+            return ""
+        try:
+            pin = pki.pin_from_pem(outer)
+            return "" if inner and pki.pin_from_pem(inner) == pin else pin
+        except pki.PkiError:
+            return ""
+
+    def cert_details(self, name):
+        """The certificates of the ca and cert options: {option: (summaries, error text)}."""
+        cfg = self.read_config(name)
+        out = {}
+        for opt in CERT_INFO_OPTIONS:
+            args = cfg.first(opt)
+            block = cfg.block(opt)
+            if not args and block is None:
+                continue
+            try:
+                certs = pki.cert_summaries(fsutil.read_text(args[0]) if args else block)
+                out[opt] = (certs, "" if certs else "The file has no certificate.")
+            except OSError as e:
+                out[opt] = ([], "Cannot read the file: %s" % (e.strerror or e))
+            except (pki.PkiError, UnicodeDecodeError) as e:
+                out[opt] = ([], "Cannot read the certificate: %s" % e)
+        return out
+
+    @staticmethod
+    def _pem_of(cfg, option):
+        """The PEM text of a certificate option, from its file or its inline block."""
+        args = cfg.first(option)
+        if args:
+            return fsutil.read_text(args[0], default="")
+        return cfg.block(option) or ""
 
     @staticmethod
     def diff(old, new, name):
@@ -340,7 +436,8 @@ class Store:
 
     # Servers
 
-    def create_server(self, name, form, externals_text_value, actor="-", key_type=None):
+    def create_server(self, name, form, externals_text_value, actor="-", key_type=None,
+                      client_key_type=None):
         """Create the data and the config of a new server from the full form.
 
         Returns the config text.
@@ -355,8 +452,15 @@ class Store:
         port = (values.get("port") or [["1194"]])[0][0]
         proto = PROTO_ALIASES.get((values.get("proto") or [["udp"]])[0][0], "udp")
         externals = parse_externals(externals_text_value, port, proto)
+        # The ticked box hides the file fields, so their values do not count.
+        self_signed = form.get("v.outer_self") in ("on", "1")
+        if self_signed:
+            values.pop("tls-transport-cert", None)
+            values.pop("tls-transport-key", None)
         return self._create(name, values, externals,
-                            pki.check_key_type(key_type or pki.DEFAULT_KEY_TYPE), actor)
+                            pki.check_key_type(key_type or pki.DEFAULT_KEY_TYPE), actor,
+                            client_key_type=pki.check_key_type(client_key_type or pki.DEFAULT_CLIENT_KEY_TYPE),
+                            self_signed=self_signed)
 
     def create_essentials(self, name, form, actor="-"):
         """Create a server from the fields of Create with Essentials. Returns the config text."""
@@ -375,18 +479,29 @@ class Store:
         values["proto"] = [[e["proto"]]]
         if e["ws"]:
             values["tls-transport-ws"] = [[e["ws"]]]
-        return self._create(name, values, externals, pki.DEFAULT_KEY_TYPE, actor,
-                            "noirvpn" if form.get("e.clients") == "noir" else "openvpn")
+        if e["outer_cert"]:
+            values["tls-transport-cert"] = [[e["outer_cert"]]]
+            values["tls-transport-key"] = [[e["outer_key"]]]
+        noir = form.get("e.clients") == "noir"
+        return self._create(name, values, externals, e["key_type"], actor,
+                            "noirvpn" if noir else "openvpn", e["client_key_type"],
+                            self_signed=not e["outer_cert"])
 
-    def _create(self, name, values, externals, key_type, actor, clients="openvpn"):
+    def _create(self, name, values, externals, key_type, actor, clients="openvpn", client_key_type=None,
+                self_signed=True):
         with self.lock:
             p = self.paths(name)
             if os.path.exists(p.conf) or os.path.exists(p.data):
                 raise StoreError("a server with this name exists")
-            cfg = optforms.new_config(values, self.options)
-            text = cfg.render()
+            cert, key = outer_paths(values)
+            if cert and optforms.tls_on_values(values):
+                problem = outer_files_problem(cert, key)
+                if problem:
+                    raise StoreError(problem)
             try:
-                self._init_data(name, externals, key_type, clients)
+                self._init_data(name, externals, key_type, clients, client_key_type)
+                self.outer_identity(name, values, self_signed)
+                text = optforms.new_config(values, self.options).render()
                 ok, out = self.check_text(name, text)
                 if not ok:
                     raise StoreError("The check of the config failed:\n" + out)
@@ -397,10 +512,12 @@ class Store:
         audit_log.info("user=%s action=server.create server=%s", actor, name)
         return text
 
-    def _init_data(self, name, externals, key_type=pki.DEFAULT_KEY_TYPE, clients="openvpn"):
+    def _init_data(self, name, externals, key_type=pki.DEFAULT_KEY_TYPE, clients="openvpn",
+                   client_key_type=None):
         p = self.paths(name)
+        client_key_type = client_key_type or pki.DEFAULT_CLIENT_KEY_TYPE
         fsutil.make_dir(p.data, 0o750 if fsutil.daemon_gid() is not None else 0o700, group=True)
-        ca = pki.CA(p.pki, key_type)
+        ca = pki.CA(p.pki, key_type, client_key_type)
         ca.init("noirconf CA %s" % name)
         cn = externals[0][0] if externals else name
         ca.issue_server(cn, [e[0] for e in externals],
@@ -408,9 +525,9 @@ class Store:
         fsutil.atomic_write(p.tls_crypt, pki.tls_crypt_key_text(), mode=0o640, group=True)
         fsutil.atomic_write(p.accounts, acct.Accounts().render(), mode=0o640, group=True)
         fsutil.atomic_write(p.peers, acct.peers_text(acct.Accounts()), mode=0o640, group=True)
-        write_externals(p, externals, key_type, clients)
+        write_externals(p, externals, key_type, clients, client_key_type)
 
-    def init_data(self, name, externals_text_value, actor="-", key_type=None):
+    def init_data(self, name, externals_text_value, actor="-", key_type=None, client_key_type=None):
         """Create the PKI and accounts for a config that other tools wrote."""
         with self.lock:
             p = self.paths(name)
@@ -424,7 +541,9 @@ class Store:
             externals = parse_externals(externals_text_value, port, proto)
             key_type = pki.check_key_type(key_type or pki.DEFAULT_KEY_TYPE)
             try:
-                self._init_data(name, externals, key_type)
+                self._init_data(name, externals, key_type,
+                                client_key_type=pki.check_key_type(
+                                    client_key_type or pki.DEFAULT_CLIENT_KEY_TYPE))
             except BaseException:
                 shutil.rmtree(p.data, ignore_errors=True)
                 raise
@@ -436,10 +555,13 @@ class Store:
     def key_type(self, name):
         return read_key_type(self.paths(name))
 
+    def client_key_type(self, name):
+        return read_client_key_type(self.paths(name))
+
     def clients(self, name):
         return read_clients(self.paths(name))
 
-    def set_externals(self, name, text, actor="-", key_type=None, clients=None):
+    def set_externals(self, name, text, actor="-", key_type=None, clients=None, client_key_type=None):
         p = self.paths(name)
         cfg = self.read_config(name)
         port = (cfg.first("port") or ["1194"])[0]
@@ -447,7 +569,7 @@ class Store:
         items = parse_externals(text, port, proto)
         if not os.path.isdir(p.data):
             raise StoreError("this server has no data folder")
-        write_externals(p, items, key_type, clients)
+        write_externals(p, items, key_type, clients, client_key_type)
         audit_log.info("user=%s action=externals.set server=%s count=%d key_type=%s", actor, name,
                        len(items), key_type or "-")
 
@@ -466,7 +588,7 @@ class Store:
         fsutil.atomic_write(p.peers, acct.peers_text(accs), mode=0o640, group=True)
 
     def ca(self, name):
-        ca = pki.CA(self.paths(name).pki, self.key_type(name))
+        ca = pki.CA(self.paths(name).pki, self.key_type(name), self.client_key_type(name))
         if not ca.exists():
             raise StoreError("this server has no CA")
         return ca
@@ -672,9 +794,37 @@ class Store:
                 k = accs.add_key(user, pin, "profile " + acct.now_text()[:10], serial, "ca")
                 self.save_accounts(name, accs)
                 self.sync_daemon(name)
-        text = profile_text(remotes, ca_pem, tc, cert, key_pem)
+        text = profile_text(remotes, ca_pem, tc, cert, key_pem, self.transport_pin(name))
         audit_log.info("user=%s action=profile.%s server=%s target=%s", actor, mode, name, user)
         return "%s-%s.ovpn" % (name, user), text
+
+
+def outer_paths(values):
+    """The tls-transport-cert and -key paths of the values, "" for a missing one."""
+    return tuple((values.get(o) or [[""]])[0][0] for o in ("tls-transport-cert", "tls-transport-key"))
+
+
+def outer_files_problem(cert, key):
+    """Why the daemon cannot use these files for the outer TLS, or "" when it can."""
+    if not key:
+        return "Give the key file of the outer TLS together with its certificate."
+    for path in (cert, key):
+        if not os.path.isabs(path):
+            return "Write the full path of each outer TLS file: %s" % path[:200]
+        if not os.path.isfile(path):
+            return "The outer TLS file does not exist: %s" % path[:200]
+    try:
+        if not pki.cert_fits_outer_tls(cert):
+            return ("The outer TLS needs an ECDSA or RSA certificate. %s has another key type."
+                    % cert[:200])
+    except pki.PkiError:
+        return "%s has no certificate in PEM form." % cert[:200]
+    try:
+        if not pki.key_matches_cert(cert, key):
+            return "The key file of the outer TLS does not belong to the certificate %s." % cert[:200]
+    except pki.PkiError as e:
+        return "Key file of the outer TLS: %s." % e
+    return ""
 
 
 def profile_ws_path(remotes):
@@ -687,7 +837,7 @@ def profile_ws_path(remotes):
     return paths.pop() if paths else ""
 
 
-def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None):
+def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None, outer_pin=""):
     out = ["client", "dev tun"]
     for t in remotes:
         host, port, proto = t[0], t[1], t[2]
@@ -698,6 +848,8 @@ def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None):
     ws = profile_ws_path(remotes)
     if ws:
         out.append("tls-transport-ws %s" % ws)
+    if outer_pin and any(t[2] == "tls" for t in remotes):
+        out.append("tls-transport-pin %s" % outer_pin)
     if key_pem is None:
         out += ["# Point the next line at your own private key file.",
                 "key /path/to/your-private-key.pem"]

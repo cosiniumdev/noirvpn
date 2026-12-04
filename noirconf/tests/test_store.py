@@ -383,24 +383,26 @@ class KeyTypeTest(fixtures.StoreCase):
         return subprocess.run(["openssl", "x509", "-in", path, "-noout", "-text"],
                               stdout=subprocess.PIPE).stdout.decode()
 
-    def test_default_ed25519_and_check_config(self):
+    def test_default_mldsa_and_check_config(self):
         self.create()
         p = self.store.paths("server")
-        self.assertEqual(self.store.key_type("server"), "ed25519")
+        self.assertEqual(self.store.key_type("server"), "mldsa87")
+        self.assertEqual(self.store.client_key_type("server"), "mldsa65")
         for f in ("ca.crt", "server.crt"):
-            self.assertIn("ED25519", self.algo(os.path.join(p.pki, f)))
+            self.assertIn("ML-DSA-87", self.algo(os.path.join(p.pki, f)))
         ok, out = self.store.check_config(p.conf)
         self.assertTrue(ok, out)
         self.store.add_user("server", "alice")
         _, text = self.store.build_profile("server", "alice", None, "generate", "pp")
         cfg = ovpnconf.Config.parse(text)
-        self.assertIn("ED25519", subprocess.run(["openssl", "x509", "-noout", "-text"],
+        self.assertIn("ML-DSA-65", subprocess.run(["openssl", "x509", "-noout", "-text"],
                                                 input=cfg.block("cert").encode(),
                                                 stdout=subprocess.PIPE).stdout.decode())
         self.assertTrue(pki.decrypt_check(cfg.block("key").encode(), "pp"))
 
     def test_other_type_at_creation(self):
-        self.store.create_server("rsa", self.form("rsa"), "a.example", "t", key_type="rsa-3072")
+        self.store.create_server("rsa", self.form("rsa"), "a.example", "t", key_type="rsa-3072",
+                                 client_key_type="rsa-3072")
         p = self.store.paths("rsa")
         self.assertIn("rsaEncryption", self.algo(os.path.join(p.pki, "server.crt")))
         ok, out = self.store.check_config(p.conf)
@@ -410,8 +412,9 @@ class KeyTypeTest(fixtures.StoreCase):
     def test_change_applies_to_new_client_keys(self):
         self.create()
         self.store.add_user("server", "alice")
-        self.store.set_externals("server", "vpn.example.com", "t", key_type="ec-p256")
+        self.store.set_externals("server", "vpn.example.com", "t", key_type="ec-p256", client_key_type="ec-p256")
         self.assertEqual(self.store.key_type("server"), "ec-p256")
+        self.assertEqual(self.store.client_key_type("server"), "ec-p256")
         self.assertEqual(self.store.externals("server"), [("vpn.example.com", "1194", "udp")])
         _, text = self.store.build_profile("server", "alice", None, "generate", "")
         self.assertIn("id-ecPublicKey", subprocess.run(
@@ -420,6 +423,7 @@ class KeyTypeTest(fixtures.StoreCase):
         # a change of the externals alone keeps the key type
         self.store.set_externals("server", "b.example", "t")
         self.assertEqual(self.store.key_type("server"), "ec-p256")
+        self.assertEqual(self.store.client_key_type("server"), "ec-p256")
 
     def test_bad_type_refused(self):
         with self.assertRaises(pki.PkiError):
@@ -443,6 +447,10 @@ class SwitchesTest(fixtures.StoreCase):
         new, old, errors = self.store.form_to_config("server", form)
         cfg = ovpnconf.Config.parse(new)
         self.assertEqual(cfg.first("proto"), ["tls-server"])
+        # the ML-DSA server key cannot serve the outer TLS: noirconf adds its own EC certificate
+        self.assertEqual(cfg.first("tls-transport-cert"), [p.transport_crt])
+        self.assertEqual(cfg.first("tls-transport-key"), [p.transport_key])
+        self.assertTrue(pki.cert_fits_outer_tls(p.transport_crt))
         ok, out = self.store.check_text("server", new)
         self.assertTrue(ok, out)
         with open(p.conf, "w") as f:
@@ -477,3 +485,149 @@ class SwitchesTest(fixtures.StoreCase):
     def test_generated_config_has_dev_tun(self):
         text = self.create()
         self.assertEqual(ovpnconf.Config.parse(text).first("dev"), ["tun"])
+
+
+class OuterTlsTest(fixtures.StoreCase):
+    def test_classical_server_key_keeps_the_outer_default(self):
+        self.store.create_server("server", self.form(), "vpn.example", "t", key_type="ec-p256")
+        p = self.store.paths("server")
+        new, _, errors = self.store.form_to_config("server", dict(self.form(), **{"v.tls": "on"}))
+        self.assertEqual(errors, [])
+        self.assertIsNone(ovpnconf.Config.parse(new).first("tls-transport-cert"))
+        self.assertFalse(os.path.exists(p.transport_crt))
+
+    def test_own_outer_certificate_is_kept(self):
+        self.create()
+        p = self.store.paths("server")
+        own = os.path.join(self.tmp, "own.crt")
+        pki.make_self_signed(own, os.path.join(self.tmp, "own.key"), "front.example", ["front.example"])
+        form = dict(self.form(), **{"v.tls": "on", "o.tls-transport-cert": own,
+                                    "o.tls-transport-key": os.path.join(self.tmp, "own.key")})
+        new, _, errors = self.store.form_to_config("server", form)
+        self.assertEqual(errors, [])
+        self.assertEqual(ovpnconf.Config.parse(new).first("tls-transport-cert"), [own])
+        self.assertFalse(os.path.exists(p.transport_crt))
+
+    def own_pair(self, base="own"):
+        crt, key = os.path.join(self.tmp, base + ".crt"), os.path.join(self.tmp, base + ".key")
+        pki.make_self_signed(crt, key, "front.example", ["front.example"])
+        return crt, key
+
+    def tls_form(self, name="server", **fields):
+        return dict(self.form(name), **dict({"v.tls": "on"}, **fields))
+
+    def test_new_server_box_makes_one_for_any_key(self):
+        own, own_key = self.own_pair()
+        # The box hides the file fields, so posted values there do not count.
+        form = self.tls_form(**{"v.outer_self": "on", "o.tls-transport-cert": own,
+                                "o.tls-transport-key": own_key})
+        self.store.create_server("server", form, "vpn.example", "t", key_type="ec-p256")
+        p = self.store.paths("server")
+        cfg = self.store.read_config("server")
+        self.assertEqual(cfg.first("tls-transport-cert"), [p.transport_crt])
+        self.assertEqual(cfg.first("tls-transport-key"), [p.transport_key])
+        with open(p.transport_crt) as f:
+            self.assertEqual(self.store.transport_pin("server"), pki.pin_from_pem(f.read()))
+
+    def test_new_server_own_files(self):
+        own, own_key = self.own_pair()
+        form = self.tls_form(**{"o.tls-transport-cert": own, "o.tls-transport-key": own_key})
+        self.store.create_server("server", form, "vpn.example", "t")
+        p = self.store.paths("server")
+        self.assertEqual(self.store.read_config("server").first("tls-transport-cert"), [own])
+        self.assertFalse(os.path.exists(p.transport_crt))
+        with open(own) as f:
+            self.assertEqual(self.store.transport_pin("server"), pki.pin_from_pem(f.read()))
+
+    def test_new_server_unticked_without_files(self):
+        # An ML-DSA server key cannot serve the outer TLS.
+        with self.assertRaises(store.StoreError) as cm:
+            self.store.create_server("server", self.tls_form(), "vpn.example", "t")
+        self.assertIn("ECDSA or RSA", str(cm.exception))
+        self.assertFalse(os.path.exists(self.store.paths("server").data))
+        self.assertFalse(os.path.exists(self.store.paths("server").conf))
+        # An EC server key serves it itself.
+        self.store.create_server("ec", self.tls_form("ec"), "vpn.example", "t", key_type="ec-p256")
+        self.assertIsNone(self.store.read_config("ec").first("tls-transport-cert"))
+        self.assertFalse(os.path.exists(self.store.paths("ec").transport_crt))
+        self.assertEqual(self.store.transport_pin("ec"), "")
+
+    def test_config_page_checks_changed_files(self):
+        self.create()
+        own, own_key = self.own_pair()
+        _, other_key = self.own_pair("other")
+        new, _, errors = self.store.form_to_config("server", self.tls_form(**{
+            "o.tls-transport-cert": own, "o.tls-transport-key": other_key}))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("does not belong", errors[0])
+        new, _, errors = self.store.form_to_config("server", self.tls_form(**{
+            "o.tls-transport-cert": own, "o.tls-transport-key": own_key}))
+        self.assertEqual(errors, [])
+        # A line that stays as it is in the file is not checked again.
+        p = self.store.paths("server")
+        with open(p.conf, "w") as f:
+            f.write(new.replace(own_key, "rel.key"))
+        _, _, errors = self.store.form_to_config("server", self.tls_form(**{
+            "o.tls-transport-cert": own, "o.tls-transport-key": "rel.key"}))
+        self.assertEqual(errors, [])
+
+    def test_pin_only_when_the_outer_key_differs(self):
+        self.create()
+        p = self.store.paths("server")
+        self.assertEqual(self.store.transport_pin("server"), "")
+        new, _, _ = self.store.form_to_config("server", dict(self.form(), **{"v.tls": "on"}))
+        with open(p.conf, "w") as f:
+            f.write(new)
+        with open(p.transport_crt) as f:
+            self.assertEqual(self.store.transport_pin("server"), pki.pin_from_pem(f.read()))
+        # the outer TLS on the server certificate itself needs no pin
+        cfg = ovpnconf.Config.parse(new)
+        cfg.set_option("tls-transport-cert", [cfg.first("cert")])
+        with open(p.conf, "w") as f:
+            f.write(cfg.render())
+        self.assertEqual(self.store.transport_pin("server"), "")
+
+
+class CertDetailsTest(fixtures.StoreCase):
+    def test_ca_and_server_certificate(self):
+        self.create()
+        p = self.store.paths("server")
+        d = self.store.cert_details("server")
+        self.assertEqual(sorted(d), ["ca", "cert"])
+        certs, err = d["ca"]
+        self.assertEqual(err, "")
+        ca = dict(certs[0])
+        self.assertEqual(ca["Key"], "ML-DSA-87")
+        self.assertEqual(ca["Signature"], "ML-DSA-87")
+        self.assertTrue(ca["Issuer"].endswith("(self-signed)"))
+        self.assertEqual(ca["Usage"], "CA")
+        self.assertRegex(ca["Valid until"], r"^\d{4}-\d\d-\d\d \d\d:\d\d UTC \(\d+ days left\)$")
+        certs, err = d["cert"]
+        srv = dict(certs[0])
+        self.assertEqual(srv["Usage"], "TLS server")
+        self.assertIn("DNS:vpn.example.com", srv["Names"])
+        self.assertEqual(srv["Issuer"], ca["Subject"])
+        with open(os.path.join(p.pki, "server.crt")) as f:
+            self.assertEqual(srv["Pin"], pki.pin_from_pem(f.read()))
+        self.assertRegex(srv["SHA-256"], r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
+
+    def test_bundle_and_bad_files(self):
+        self.create()
+        p = self.store.paths("server")
+        with open(os.path.join(p.pki, "ca.crt")) as f:
+            ca = f.read()
+        bundle = os.path.join(self.tmp, "bundle.crt")
+        with open(bundle, "w") as f:
+            f.write(ca + ca)
+        cfg = ovpnconf.Config.parse(open(p.conf).read())
+        cfg.set_option("ca", [[bundle]])
+        cfg.set_option("cert", [[os.path.join(self.tmp, "missing.crt")]])
+        with open(p.conf, "w") as f:
+            f.write(cfg.render())
+        d = self.store.cert_details("server")
+        self.assertEqual(len(d["ca"][0]), 2)
+        self.assertEqual(d["cert"][0], [])
+        self.assertIn("Cannot read the file", d["cert"][1])
+        with open(bundle, "w") as f:
+            f.write("not a certificate\n")
+        self.assertEqual(self.store.cert_details("server")["ca"], ([], "The file has no certificate."))

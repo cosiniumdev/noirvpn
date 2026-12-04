@@ -2,6 +2,8 @@ import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import threading
 import unittest
 import urllib.parse
@@ -9,6 +11,7 @@ import urllib.parse
 import helpers
 import auth
 import fixtures
+import pki
 import web
 
 
@@ -340,6 +343,20 @@ class PagesTest(WebCase):
         s, _, text = self.post("/s/server/u/alice/key/csr", {"csr": csr + "-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----"})
         self.assertIn("private key", text)
 
+    def test_config_certificate_info(self):
+        s, _, text = self.c.get("/s/server/config")
+        self.assertEqual(s, 200)
+        for opt in ("ca", "cert"):
+            self.assertIn('<input type="checkbox" id="i-%s" class="infobox">' % opt, text)
+            self.assertIn('<label for="i-%s" class="infobtn"' % opt, text)
+            self.assertIn('<input name="o.%s" value="' % opt, text)
+            self.assertIn('id="f-%s" class="mono">' % opt, text)
+        self.assertEqual(text.count('class="certinfo"'), 2)
+        self.assertIn("<th>Key</th><td class=\"mono\">ML-DSA-87</td>", text)
+        self.assertIn("(self-signed)", text)
+        self.assertIn("TLS server", text)
+        self.assertIn(".infobox:checked ~ .certinfo { display: block; }", helpers.css())
+
     def test_config_preview_and_apply(self):
         s, _, text = self.c.get("/s/server/config")
         self.assertEqual(s, 200)
@@ -454,7 +471,8 @@ class EssentialsWebTest(WebCase):
     def form(self, **over):
         f = {"name": "srv", "essentials": "on", "e.port": "1194", "e.host": "vpn.example.com",
              "e.public_port": "", "e.network": "10.8.0.0/24", "e.clients": "noir",
-             "e.noir_transport": "ws", "e.ws_path": "/noir-srv", "e.compat_transport": "udp"}
+             "e.noir_transport": "ws", "e.ws_path": "/noir-srv", "e.compat_transport": "udp",
+             "e.outer_self": "on"}
         f.update(over)
         return f
 
@@ -499,6 +517,20 @@ class EssentialsWebTest(WebCase):
         self.assertIn("host bits", text)
         self.assertFalse(os.path.exists(os.path.join(self.etc, "srv.conf")))
 
+    def test_error_keeps_the_outer_files(self):
+        self.login()
+        f = self.form(**{"e.outer_cert": "/nonexistent/f.pem", "e.outer_key": "/nonexistent/k.pem"})
+        del f["e.outer_self"]
+        s, _, text = self.post("/servers/create", f)
+        self.assertEqual(s, 400)
+        self.assertIn("does not exist", text)
+        self.assertIn('id="e-outer-self" name="e.outer_self" value="on" class="outerbox">', text)
+        self.assertIn('value="/nonexistent/f.pem"', text)
+        self.assertFalse(os.path.exists(os.path.join(self.etc, "srv.conf")))
+        s, _, text = self.c.get("/servers/new")
+        self.assertIn('name="e.outer_self" value="on" class="outerbox" checked>', text)
+        self.assertIn('name="v.outer_self" value="on" class="outerbox" checked>', text)
+
     def test_full_mode_when_unticked(self):
         self.login()
         f = {"name": "full", "externals": "vpn.example.com 1194 udp", "key_type": "ed25519"}
@@ -532,3 +564,35 @@ class EssentialsWebTest(WebCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TlsHandshakeTest(fixtures.StoreCase):
+    needs_noirvpn = False
+
+    def test_refused_certificate_is_one_log_line(self):
+        crt, key = os.path.join(self.tmp, "w.crt"), os.path.join(self.tmp, "w.key")
+        pki.make_self_signed(crt, key, "noirconf", ["localhost"])
+        app = web.App(self.etc, self.store, self.svc, "tester", FakeAuth())
+        httpd = web.Server(("127.0.0.1", 0), app, web.tls_context(crt, key))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            # A client that checks the certificate refuses it, as a browser does.
+            ctx = ssl.create_default_context()
+            with self.assertLogs("noirconf", "INFO") as logs:
+                with socket.create_connection(httpd.server_address) as raw:
+                    with self.assertRaises(ssl.SSLCertVerificationError):
+                        ctx.wrap_socket(raw, server_hostname="localhost")
+                for _ in range(50):
+                    if any("TLS handshake" in m for m in logs.output):
+                        break
+                    threading.Event().wait(0.05)
+            self.assertTrue(any("TLS handshake with 127.0.0.1 failed" in m for m in logs.output), logs.output)
+            # the server still serves a client that accepts the certificate
+            ok = ssl.create_default_context(cafile=crt)
+            with socket.create_connection(httpd.server_address) as raw:
+                with ok.wrap_socket(raw, server_hostname="localhost") as tls:
+                    tls.sendall(b"GET /login HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    self.assertTrue(tls.recv(64).startswith(b"HTTP/1.1 200"))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()

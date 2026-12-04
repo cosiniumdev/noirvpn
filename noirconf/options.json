@@ -421,7 +421,7 @@
     },
     {
      "name": "tls-transport-accept-tcp",
-     "label": "Also accept plain OpenVPN TCP clients",
+     "label": "Also accept plain TCP clients",
      "default": null,
      "block": "tls",
      "accepts": null,
@@ -434,7 +434,7 @@
      "pushable": false,
      "repeat": false,
      "path": false,
-     "note": "every proto tls-server listener also accepts raw OpenVPN tcp-client connections on the same port (identified by the first 3 bytes)"
+     "note": "every proto tls-server listener also accepts raw tcp-client connections on the same port (identified by the first 3 bytes)"
     },
     {
      "name": "tls-transport-cert",
@@ -1676,6 +1676,23 @@
      "repeat": false,
      "path": true,
      "note": "include another config file"
+    },
+    {
+     "name": "min-key-level",
+     "label": "Min key level",
+     "default": null,
+     "block": null,
+     "accepts": null,
+     "choices": null,
+     "virtual": null,
+     "status": "new",
+     "applies": "server",
+     "min": 1,
+     "max": 1,
+     "pushable": false,
+     "repeat": false,
+     "path": false,
+     "note": "any (default), mldsa44, mldsa65 or mldsa87: the lowest ML-DSA level of a client key; any accepts every key type; a level refuses Ed25519, P-256, RSA and a lower level"
     },
     {
      "name": "ignore-unknown-option",

@@ -144,7 +144,7 @@ LABELS = {
     "mode": "Mode",
     "rcvbuf": "Receive buffer size",
     "sndbuf": "Send buffer size",
-    "tls-transport-accept-tcp": "Also accept plain OpenVPN TCP clients",
+    "tls-transport-accept-tcp": "Also accept plain TCP clients",
     "tls-transport-ws": "WebSocket path",
     "tls-transport-cert": "Certificate of the outer TLS",
     "tls-transport-key": "Key of the outer TLS",

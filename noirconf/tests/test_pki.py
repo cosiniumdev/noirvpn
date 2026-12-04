@@ -164,6 +164,21 @@ class MiscTest(helpers.TmpCase):
         self.assertTrue(pki.cert_expires_within(crt, 900 * 86400))
         self.assertRegex(pki.fingerprint_sha256(crt), r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
 
+    def test_key_matches_cert(self):
+        a_crt, a_key = os.path.join(self.tmp, "a.crt"), os.path.join(self.tmp, "a.key")
+        b_crt, b_key = os.path.join(self.tmp, "b.crt"), os.path.join(self.tmp, "b.key")
+        pki.make_self_signed(a_crt, a_key, "a.example", ["a.example"])
+        pki.make_self_signed(b_crt, b_key, "b.example", ["b.example"])
+        self.assertTrue(pki.key_matches_cert(a_crt, a_key))
+        self.assertFalse(pki.key_matches_cert(a_crt, b_key))
+        enc = os.path.join(self.tmp, "enc.key")
+        with open(a_key, "rb") as f, open(enc, "wb") as out:
+            out.write(pki.encrypt_key(f.read(), "secret"))
+        with self.assertRaises(pki.PkiError):
+            pki.key_matches_cert(a_crt, enc)
+        with self.assertRaises(pki.PkiError):
+            pki.key_matches_cert(a_crt, a_crt)
+
     def test_san_list_drops_bad_names(self):
         self.assertEqual(pki.san_list(["a.example", "1.2.3.4", "bad name!", "", "a.example"]),
                          ["DNS:a.example", "IP:1.2.3.4"])
@@ -179,14 +194,29 @@ class KeyTypesTest(helpers.TmpCase):
                              stdout=subprocess.PIPE).stdout.decode()
         return out
 
-    def test_default_is_ed25519(self):
-        self.assertEqual(pki.DEFAULT_KEY_TYPE, "ed25519")
-        self.assertEqual(pki.CA(os.path.join(self.tmp, "p")).key_type, "ed25519")
+    def test_defaults(self):
+        self.assertEqual(pki.DEFAULT_KEY_TYPE, "mldsa87")
+        self.assertEqual(pki.DEFAULT_CLIENT_KEY_TYPE, "mldsa65")
+        ca = pki.CA(os.path.join(self.tmp, "p"))
+        self.assertEqual((ca.key_type, ca.client_key_type), ("mldsa87", "mldsa65"))
+        for legacy in pki.LEGACY_KEY_TYPES:
+            self.assertIn(legacy, pki.KEY_TYPES)
+
+    def test_client_key_differs_from_ca_key(self):
+        d = os.path.join(self.tmp, "mix")
+        ca = pki.CA(os.path.join(d, "pki"))
+        ca.init("CA mix")
+        kpem, cpem, _, _ = ca.issue_client("alice")
+        self.assertIn("ML-DSA-65", subprocess.run(["openssl", "x509", "-noout", "-text"],
+                                                  input=cpem.encode(), stdout=subprocess.PIPE).stdout.decode())
+        self.assertIn("ML-DSA-87", self.algo(os.path.join(ca.dir, "ca.crt")))
+        self.assertNotIn("ML-DSA-65", self.algo(os.path.join(ca.dir, "ca.crt")))
 
     def test_chain_for_each_type(self):
-        for kt, want in (("ed25519", "ED25519"), ("ec-p256", "id-ecPublicKey"), ("rsa-3072", "rsaEncryption")):
+        for kt, want in (("ed25519", "ED25519"), ("ec-p256", "id-ecPublicKey"), ("rsa-3072", "rsaEncryption"),
+                         ("mldsa44", "ML-DSA-44"), ("mldsa65", "ML-DSA-65"), ("mldsa87", "ML-DSA-87")):
             d = os.path.join(self.tmp, kt)
-            ca = pki.CA(os.path.join(d, "pki"), kt)
+            ca = pki.CA(os.path.join(d, "pki"), kt, kt)
             ca.init("CA " + kt)
             crt, key = os.path.join(d, "s.crt"), os.path.join(d, "s.key")
             ca.issue_server("vpn.example.com", ["vpn.example.com"], key, crt)
@@ -214,7 +244,7 @@ class KeyTypesTest(helpers.TmpCase):
             self.assertNotEqual(r.returncode, 0, kt)
 
     def test_ed25519_pin_and_no_digest(self):
-        ca = pki.CA(os.path.join(self.tmp, "p"))
+        ca = pki.CA(os.path.join(self.tmp, "p"), "ed25519", "ed25519")
         ca.init("CA")
         key, crt, serial, pin = ca.issue_client("alice")
         self.assertIn("Signature Algorithm: ED25519", self.algo(os.path.join(ca.dir, "ca.crt")))
@@ -240,6 +270,9 @@ KEYGEN = {
     "ec-p384": ["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384"],
     "rsa-2048": ["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
     "rsa-3072": ["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"],
+    "mldsa44": ["-algorithm", "ML-DSA-44"],
+    "mldsa65": ["-algorithm", "ML-DSA-65"],
+    "mldsa87": ["-algorithm", "ML-DSA-87"],
 }
 
 

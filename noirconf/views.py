@@ -5,6 +5,7 @@ import urllib.parse
 
 import essentials
 import optforms
+import pki
 
 
 def esc(v):
@@ -313,21 +314,20 @@ def user_html(server, user, externals, notes=(), errors=(), csrf="", signed=None
             % "".join(rows)) if rows else '<p class="muted">This user has no keys.</p>'
     addkey = (
         '<div class="card"><h3>Add a key or sign a CSR</h3>'
-        '<p class="hint0">The server pins the public key of the user. The user connects with the '
-        'matching private key, which never leaves the user. <a href="/help#keys" hx-get="/help#keys" '
-        'hx-push-url="true">More in Help</a></p>'
-        '<form hx-post="%s/key/add"><h4>Add a public key or a certificate</h4>'
+        '<p class="hint0">The server pins the public key of the user. '
+        '<a href="/help#keys" hx-get="/help#keys" hx-push-url="true">More in Help</a></p>'
+        '<div class="subsect"><form hx-post="%s/key/add"><h4>Add a public key or a certificate</h4>'
         '<label>Pin, public key or certificate (PEM)'
         '<textarea name="text" rows="4" class="mono" required></textarea></label>'
         '<label>Load key from file<input type="file" data-fill="text"></label>'
         '<label>Label<input name="label" maxlength="64"></label>'
-        '<button class="btn btn-primary">Add key</button></form>'
-        '<form hx-post="%s/key/csr"><h4>Sign a certificate request</h4>'
+        '<button class="btn btn-primary">Add key</button></form></div>'
+        '<div class="subsect"><form hx-post="%s/key/csr"><h4>Sign a certificate request</h4>'
         '<label>Request (PEM, CSR)'
         '<textarea name="csr" rows="4" class="mono" required></textarea></label>'
         '<label>Load request from file<input type="file" data-fill="csr"></label>'
         '<label>Label<input name="label" maxlength="64"></label>'
-        '<button class="btn btn-primary">Sign request</button></form></div>' % (base, base))
+        '<button class="btn btn-primary">Sign request</button></form></div></div>' % (base, base))
     if signed:
         addkey = (
             '<form class="card" method="post" action="%s/cert/download" hx-disable>'
@@ -383,7 +383,7 @@ def name_text(o):
     return '<span class="fname">%s</span> <code>%s</code>' % (esc(o["label"]), esc(o["name"]))
 
 
-def field_html(o, values):
+def field_html(o, values, info=None):
     name = o["name"]
     fid = "o." + name
     cur = values.get(name)
@@ -414,9 +414,34 @@ def field_html(o, values):
                 % (tip, name_text(o), esc(fid), max(2, min(6, len(cur or []) + 1)), esc(text),
                    default_text(o)))
     text = optforms.join_args(cur[0], name) if cur else ""
+    if info is not None:
+        return cert_field_html(o, text, tip, info)
     return ('<div class="field"%s><label class="frow"><span>%s</span>'
             '<input name="%s" value="%s" class="mono">%s</label></div>'
             % (tip, name_text(o), esc(fid), esc(text), default_text(o)))
+
+
+def cert_field_html(o, text, tip, info):
+    """A certificate path with an info button that shows the main values below the field."""
+    name = esc(o["name"])
+    certs, err = info
+    if err:
+        body = '<p class="muted">%s</p>' % esc(err)
+    else:
+        parts = []
+        for i, rows in enumerate(certs):
+            if len(certs) > 1:
+                parts.append('<p class="fname">Certificate %d of %d</p>' % (i + 1, len(certs)))
+            parts.append('<table class="table table-kv"><tbody>%s</tbody></table>'
+                         % "".join('<tr><th>%s</th><td class="mono">%s</td></tr>' % (esc(k), esc(v))
+                                   for k, v in rows))
+        body = "".join(parts)
+    return ('<div class="field"%s><input type="checkbox" id="i-%s" class="infobox">'
+            '<div class="frow"><label for="f-%s">%s</label><span class="infoin">'
+            '<input name="o.%s" value="%s" id="f-%s" class="mono">'
+            '<label for="i-%s" class="infobtn" title="Show the main values of the certificate">info</label>'
+            '</span>%s</div><div class="certinfo">%s</div></div>'
+            % (tip, name, name, name_text(o), name, esc(text), name, name, default_text(o), body))
 
 
 def ciphers_html(o, cur):
@@ -444,9 +469,33 @@ def dco_html(o, cur):
             % (" checked" if value == "dco" else ""))
 
 
-def tls_group_html(values, block_opts):
+OUTER_FILES = ("tls-transport-cert", "tls-transport-key")
+
+
+def outer_self_html(rid, field, checked, files):
+    """The box "Create a self-signed outer TLS certificate". Unticked, it shows the file fields."""
+    return ('<input type="checkbox" id="%s" name="%s" value="on" class="outerbox"%s>'
+            '<label for="%s" class="inl">Create a self-signed outer TLS certificate</label>'
+            '<p class="hint">You can replace it later on the Config page. Untick to give your own '
+            'files now.</p><div class="outer-files">%s</div>'
+            % (rid, field, " checked" if checked else "", rid, files))
+
+
+def tls_group_html(values, block_opts, certs=None, outer_self=None):
+    """The switch "Run as TLS server" and its options.
+
+    outer_self is None on the Config page. On the New server page it is the state of the box
+    that creates a self-signed outer certificate, and the box replaces the file fields.
+    """
     on = optforms.tls_on_values(values)
-    inner = "".join(field_html(o, values) for o in block_opts)
+    certs = certs or {}
+    fields = lambda opts: "".join(field_html(o, values, certs.get(o["name"])) for o in opts)
+    if outer_self is None:
+        inner = fields(block_opts)
+    else:
+        inner = (outer_self_html("v-outer-self", "v.outer_self", outer_self,
+                                 fields(o for o in block_opts if o["name"] in OUTER_FILES))
+                 + fields(o for o in block_opts if o["name"] not in OUTER_FILES))
     return ('<div class="field tlsgroup"><input type="checkbox" id="v-tls" name="v.tls" class="toggle"%s>'
             '<label for="v-tls" class="inl">Run as TLS server <code>proto tls-server</code></label>'
             '<p class="hint">The port then serves noirvpn clients over TCP inside TLS, so it looks like '
@@ -455,7 +504,7 @@ def tls_group_html(values, block_opts):
             '<div class="indent tls-block">%s</div></div>' % (" checked" if on else "", inner))
 
 
-def option_fields(options, values):
+def option_fields(options, values, certs=None, outer_self=None):
     groups = options["groups"]
     radios, bar, panels = [], [], []
     for i, g in enumerate(groups):
@@ -468,22 +517,30 @@ def option_fields(options, values):
         for o in g["options"]:
             if o.get("block") == "tls":
                 continue
-            body.append(field_html(o, values))
+            body.append(field_html(o, values, (certs or {}).get(o["name"])))
             if o["name"] == "proto" and block:
-                body.append(tls_group_html(values, block))
+                body.append(tls_group_html(values, block, certs, outer_self))
         panels.append('<section class="panel" id="panel-%s">%s</section>' % (gid, "".join(body)))
     return ('<div class="tabs">%s<div class="tabbar">%s</div><div class="panels">%s</div></div>'
             % ("".join(radios), "".join(bar), "".join(panels)))
 
 
-KEY_TYPE_LABELS = [("ed25519", "Ed25519"), ("ec-p256", "EC P-256"), ("rsa-3072", "RSA 3072")]
+KEY_TYPE_LABELS = [("mldsa87", "ML-DSA-87"), ("mldsa65", "ML-DSA-65"), ("mldsa44", "ML-DSA-44"),
+                  ("ed25519", "Ed25519 (legacy)"), ("ec-p256", "EC P-256 (legacy)"),
+                  ("rsa-3072", "RSA 3072 (legacy)")]
 
 
-def key_type_select(current):
-    current = current or "ed25519"
+def _key_select(field, label, current):
     opts = "".join('<option value="%s"%s>%s</option>' % (k, " selected" if k == current else "", esc(l))
                    for k, l in KEY_TYPE_LABELS)
-    return '<label>Key type of new certificates<select name="key_type">%s</select></label>' % opts
+    return '<label>%s<select name="%s">%s</select></label>' % (label, field, opts)
+
+
+def key_type_select(current, client_current=None):
+    """The key of the CA and the server, and the key of new client certificates."""
+    return (_key_select("key_type", "Key type of the CA and server", current or pki.DEFAULT_KEY_TYPE)
+            + _key_select("client_key_type", "Key type of new clients",
+                          client_current or pki.DEFAULT_CLIENT_KEY_TYPE))
 
 
 CLIENT_LABELS = [("openvpn", "OpenVPN compatible"), ("noirvpn", "noirvpn clients only")]
@@ -493,12 +550,12 @@ def clients_select(current):
     opts = "".join('<option value="%s"%s>%s</option>' % (k, " selected" if k == current else "", esc(l))
                    for k, l in CLIENT_LABELS)
     return ('<label>Clients<select name="clients">%s</select></label>'
-            '<p class="hint0">Only a hint for the user. It does not change the config. With noirvpn '
-            'clients only, the profile page warns that OpenVPN clients cannot connect.</p>' % opts)
+            '<p class="hint0">Client type is only a hint for the user, with no config change. '
+            'Noir specific configuration will fail OpenVPN client connections.</p>' % opts)
 
 
 def config_form_html(server, options, values, unmanaged, blocks, externals_text, notes=(), errors=(),
-                     key_type=None, clients=None):
+                     key_type=None, clients=None, client_key_type=None, certs=None):
     extra = ""
     if unmanaged or blocks:
         extra = ('<div class="card"><h3>Kept as they are</h3><p class="muted">The file has lines that '
@@ -512,9 +569,9 @@ def config_form_html(server, options, values, unmanaged, blocks, externals_text,
         '<textarea name="externals" rows="3" class="mono">%s</textarea></label>%s%s</div>'
         '<div class="card"><h3>Server options</h3>%s</div>%s'
         '<button class="btn btn-primary">Preview changes</button></form>'
-        % (esc(server), esc(externals_text), key_type_select(key_type) if key_type else "",
+        % (esc(server), esc(externals_text), key_type_select(key_type, client_key_type) if key_type else "",
            clients_select(clients) if clients else "",
-           option_fields(options, values), extra))
+           option_fields(options, values, certs), extra))
 
 
 def radio(name, value, checked, label, rid):
@@ -538,7 +595,6 @@ def essentials_html(ess, name):
         '<input name="e.host" value="%s" placeholder="vpn.example.com"></label>'
         '<label>Public port (default: the listen port)'
         '<input name="e.public_port" value="%s" class="short" inputmode="numeric"></label>'
-        '<p class="fixed">Key type: <b>Ed25519</b></p>'
         '<label>Tunnel network (IPv4, optional)'
         '<input name="e.network" value="%s" class="short mono" placeholder="10.8.0.0/24"></label>'
         '<p class="hint0">A prefix from /16 to /30, for example 10.8.0.0/24. There is no IPv6 field here. '
@@ -551,17 +607,33 @@ def essentials_html(ess, name):
         '<label for="c-noir" class="inl">noirvpn clients only</label></div>'
         '<div class="indent tg-noir">%s'
         '<div class="ws-path"><label>WebSocket path<input name="e.ws_path" id="f-ws" value="%s" '
-        'class="mono" data-auto="%s"></label></div></div>'
+        'class="mono" data-auto="%s"></label></div><div class="outer-tls">%s</div></div>'
+        '<p class="fixed kt-compat">Key type: <b>Ed25519</b> (legacy)</p>'
+        '<label class="kt-noir">Key type<select name="e.key_type" class="short">%s</select></label>'
+        '<p class="hint0 kt-noir">For the CA and the server. New clients get ML-DSA-65, or ML-DSA-44 '
+        'with ML-DSA-44.</p>'
         '<p class="hint0">With noirvpn clients only, OpenVPN clients cannot connect to this server. TLS looks like HTTPS, and WebSocket is for a '
         'proxy or CDN that passes only WebSocket. <a href="/help#essentials" hx-get="/help#essentials" '
         'hx-push-url="true">More in Help</a></p></fieldset>'
         % (g("e.port"), g("e.host"), g("e.public_port"), g("e.network"),
            "" if noir else " checked", compat, " checked" if noir else "", noirs, g("e.ws_path"),
-           "0" if ess.get("e.ws_path") not in ("", essentials.default_ws_path(name)) else "1"))
+           "0" if ess.get("e.ws_path") not in ("", essentials.default_ws_path(name)) else "1",
+           outer_self_html("e-outer-self", "e.outer_self", ess.get("e.outer_self") in ("on", "1"),
+                           '<label>Certificate file (leaf first, then the chain)<input name="e.outer_cert" '
+                           'value="%s" class="mono" placeholder="/etc/letsencrypt/live/vpn.example.com/'
+                           'fullchain.pem"></label><label>Key file<input name="e.outer_key" value="%s" '
+                           'class="mono" placeholder="/etc/letsencrypt/live/vpn.example.com/privkey.pem">'
+                           '</label>' % (g("e.outer_cert"), g("e.outer_key"))),
+           noir_key_options(ess.get("e.key_type") or essentials.DEFAULT_NOIR_KEY_TYPE)))
+
+
+def noir_key_options(current):
+    return "".join('<option value="%s"%s>%s</option>' % (k, " selected" if k == current else "", esc(l))
+                   for k, l in KEY_TYPE_LABELS if k in essentials.NOIR_KEY_TYPES)
 
 
 def create_form_html(options, values, externals_text, name, errors=(), output="", key_type=None,
-                     ess=None, essentials=True):
+                     ess=None, essentials=True, client_key_type=None, outer_self=True):
     out = ""
     if output:
         out = '<div class="card"><h3>Output</h3><pre class="log">%s</pre></div>' % esc(output)
@@ -580,7 +652,7 @@ def create_form_html(options, values, externals_text, name, errors=(), output=""
         '<h4>Server options</h4>%s</div></div>'
         '<button class="btn btn-primary">Create server</button></form>'
         % (" checked" if essentials else "", esc(name), essentials_html(ess, name), esc(externals_text),
-           key_type_select(key_type), option_fields(options, values)))
+           key_type_select(key_type, client_key_type), option_fields(options, values, outer_self=outer_self)))
 
 
 def diff_html(diff, check_ok, check_out, pending_id, server):
@@ -663,8 +735,9 @@ changes.</p>
 
 <h3 id="essentials">Create a server</h3>
 <p>The New server page starts with <b>Create with Essentials</b> ticked. It asks only for what every
-server needs, and noirconf chooses the rest, including an Ed25519 certificate for the server. Untick
-the box if you want to see every option.</p>
+server needs, and noirconf chooses the rest, including the certificates: Ed25519 when the clients are
+OpenVPN compatible, and ML-DSA at the level you choose for noirvpn clients only. Untick the box if
+you want to see every option.</p>
 <ul>
 <li><b>Listen port.</b> The port where the server waits for clients.</li>
 <li><b>Public address and port.</b> What clients put in their profile: a host name or an address,
@@ -677,19 +750,23 @@ also goes into the server certificate when you create the server, so choose the 
 address itself, so <code>10.8.0.1/24</code> is refused. The server takes the first address and the
 clients share the rest. For IPv6, add <code>server-ipv6</code> later on the Config page.</li>
 <li><b>Clients.</b> Choose <b>OpenVPN compatible</b> if any OpenVPN 2.6 or 2.7 client should be able
-to connect (noirvpn clients can too). Choose <b>noirvpn clients only</b> if every client runs
-noirvpn. That choice only adds a reminder, in the Server widget and on the profile page, so nobody
-tries an OpenVPN client on the server. It also unlocks the two transports below that only noirvpn
-understands. You can change the reminder later on the Config page.</li>
+to connect (noirvpn clients can too). The certificates then use Ed25519, because OpenVPN cannot use
+ML-DSA. Choose <b>noirvpn clients only</b> if every client runs noirvpn. That choice unlocks ML-DSA
+certificates and the two transports below that only noirvpn understands, and it adds a reminder in
+the Server widget and on the profile page, so nobody tries an OpenVPN client on the server. You can
+change the reminder later on the Config page.</li>
+<li><b>Key type.</b> With noirvpn clients only, you choose the ML-DSA level of the CA and the server
+certificate. ML-DSA-65 is strong enough for most servers. ML-DSA-87 is the highest level, but its
+signatures are almost twice the size of ML-DSA-44 ones, so every handshake sends more data. New
+clients get ML-DSA-65 keys, or ML-DSA-44 keys when you choose ML-DSA-44. The Config page can change
+both types later, and the change applies to new certificates.</li>
 </ul>
 <p>The transport is how the tunnel travels over the network:</p>
 <ul>
 <li><b>UDP</b> is the fastest and the default.</li>
 <li><b>TCP</b> works on networks that block UDP, but it is slower on a poor connection.</li>
 <li><b>TLS</b> wraps the tunnel in an ordinary encrypted web connection, so it looks like HTTPS. It
-helps on networks that allow only HTTPS. Set the listen port to 443, or forward 443 to it. Clients
-do not check this outer certificate, because the tunnel itself proves who the server is, so the
-certificate that noirconf made is enough.</li>
+helps on networks that allow only HTTPS. Set the listen port to 443, or forward 443 to it.</li>
 <li><b>TLS + WebSocket</b> also hides the tunnel inside a WebSocket, a web protocol that many
 proxies and content delivery networks (CDNs) pass along. Use it when a reverse proxy or CDN in
 front of the server forwards only WebSocket traffic over HTTPS. You choose a path, which starts with
@@ -698,10 +775,21 @@ no <code>..</code>. The default is <code>/noir-</code> and the server name. Serv
 noirconf puts it in the profiles. A proxy that talks plain HTTP to the server needs
 <code>proto tcp-server</code> instead, which you can set on the Config page.</li>
 </ul>
-<p>One more detail for TLS clients: the outer certificate is the server certificate, which is
-Ed25519 by default. That works with noirconf profiles. A noirvpn client that you set to the
-<code>chrome</code> ClientHello style (which makes the connection look like the Chrome browser)
-cannot use an Ed25519 outer certificate, so give the server an ECDSA or RSA one first.</p>
+<p>A TLS server shows an outer certificate to everything on the way, and some firewalls and proxies
+refuse the ML-DSA keys that noirconf uses for the tunnel. With <b>Create a self-signed outer TLS
+certificate</b> ticked, noirconf makes a separate ECDSA certificate for the outer TLS. Clients do not
+check it against a CA, because the tunnel itself proves who the server is, so a self-signed
+certificate is enough for them. A firewall that looks closely can still tell it from a real web
+site. If that matters, untick the box and give the full paths of a certificate and key from a
+public CA, such as the <code>fullchain.pem</code> and <code>privkey.pem</code> that Let's Encrypt
+makes. The key must be ECDSA or RSA. You can also change to such a certificate later on the Config
+page.</p>
+<p>noirconf writes a pin of the outer key into each profile, so the client can tell that it reaches
+your server directly and that nothing in between has opened the TLS connection. When the outer key
+changes, clients with an older profile still connect, but they warn about it until you send them
+new profiles. A certificate from a public CA gets a new key at each renewal unless you keep the
+key, for example with <code>certbot --reuse-key</code>. After a renewal, restart the server so that
+it loads the new certificate.</p>
 
 <h3 id="keys">Users and profiles</h3>
 <p>Each person who connects is a user. A user can have several keys, one for each device. The
@@ -725,7 +813,7 @@ the server's revocation list, and the client is disconnected at once.</li>
 <h3 id="csr">Sign a certificate request</h3>
 <p>A user who wants to keep the private key on their own device can send a certificate request
 (CSR) instead of a key. The user makes it with <code>openssl req -new -key KEY.pem -out
-user.csr</code>. The key can be Ed25519, EC or RSA with 2048 bits or more. Paste the request into
+user.csr</code>. The key can be Ed25519, ML-DSA, EC or RSA with 2048 bits or more. Paste the request into
 <b>Sign a certificate request</b> on the user page.</p>
 <p>noirconf checks the request and refuses it if it contains a private key or if its signature is
 wrong. It then signs it with the server CA. The certificate always gets the name
@@ -757,8 +845,13 @@ TCP inside TLS, which looks like HTTPS to a firewall. Both ends must be noirvpn.
 is off while the switch is on, and the server no longer answers UDP on that port. To serve UDP too,
 add a Listen addresses line such as <code>* 1194 udp</code>, plus a line for the TLS port. A server
 can have up to 8 listeners, and they share one tunnel and one address pool. The options under the
-switch set the certificate and key of the outer TLS (by default the server certificate), a WebSocket
-path, and whether plain OpenVPN TCP clients may use the same port.</p>
+switch set the certificate and key of the outer TLS, a WebSocket path, and whether plain OpenVPN TCP
+clients may use the same port. When the server key is ML-DSA or Ed25519, noirconf fills in an outer
+certificate of its own as you turn on the switch, and otherwise the outer TLS uses the server
+certificate. On the New server page, <b>Create a self-signed outer TLS certificate</b> makes one for
+any key, and when you untick it, you give the certificate and key files yourself. If you replace the
+outer certificate later, old profiles still connect, but their clients warn that something else
+ends the TLS connection until you send them new profiles.</p>
 
 <h3 id="dco">Advanced: kernel DCO</h3>
 <p>noirvpn has a fast data path of its own, and it copes with many clients, so most servers do not

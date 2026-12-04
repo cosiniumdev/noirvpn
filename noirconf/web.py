@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import time
 import urllib.parse
 
@@ -319,12 +320,12 @@ class App:
                          self.server_from_query(ctx), "new")
 
     def create_form(self, name, values, externals, errors=(), output="", key_type=None, ess=None,
-                    mode=True):
+                    mode=True, client_key_type=None, outer_self=True):
         intro = ""
         if not self.servers():
             intro = views.alert("info", "There is no server yet. Create the first one here.")
         return intro + views.create_form_html(self.store.options, values, externals, name, errors,
-                                              output, key_type, ess, mode)
+                                              output, key_type, ess, mode, client_key_type, outer_self)
 
     def post_create(self, ctx):
         name = ctx.form.get("name", "").strip()
@@ -334,15 +335,20 @@ class App:
             if mode:
                 self.store.create_essentials(name, ctx.form, ctx.actor)
             else:
-                self.store.create_server(name, ctx.form, ext, ctx.actor, ctx.form.get("key_type"))
+                self.store.create_server(name, ctx.form, ext, ctx.actor, ctx.form.get("key_type"),
+                                         ctx.form.get("client_key_type"))
         except KNOWN_ERRORS as e:
             values, _ = optforms.parse_form(ctx.form, self.store.opts)
             if not values:
                 values = optforms.defaults(name or "server", self.etc)
             ess = dict(essentials.defaults(name or "server"))
             ess.update({k: v for k, v in ctx.form.items() if k.startswith("e.")})
+            # An unticked box is not posted.
+            ess["e.outer_self"] = ctx.form.get("e.outer_self", "")
             return self.page(ctx, "New server", self.create_form(
-                name, values, ext, [str(e)], key_type=ctx.form.get("key_type"), ess=ess, mode=mode),
+                name, values, ext, [str(e)], key_type=ctx.form.get("key_type"), ess=ess, mode=mode,
+                client_key_type=ctx.form.get("client_key_type"),
+                outer_self=ctx.form.get("v.outer_self") in ("on", "1")),
                 self.server_from_query(ctx), "new", 400)
         url = "/s/%s/" % urllib.parse.quote(name)
         if ctx.hx:
@@ -463,7 +469,7 @@ class App:
                     'Create them here. Clients connect to the addresses below (host [port [proto]]).</p>'
                     '<form hx-post="/s/%s/init"><textarea name="externals" rows="3" class="mono" required>%s</textarea>'
                     '%s<button class="btn btn-primary">Create CA and user list</button></form></div>'
-                    % (esc(name), esc(ext), views.key_type_select(None)))
+                    % (esc(name), esc(ext), views.key_type_select(None, None)))
             return self.page(ctx, "Users", views.notes_html(errors, "error") + body, name, "users")
         accs = self.store.load_accounts(name)
         body = views.users_html(name, accs, self.connected_by_name(name), notes, errors)
@@ -481,7 +487,8 @@ class App:
     def post_init(self, ctx, name):
         self.need_server(name)
         try:
-            self.store.init_data(name, ctx.form.get("externals", ""), ctx.actor, ctx.form.get("key_type"))
+            self.store.init_data(name, ctx.form.get("externals", ""), ctx.actor, ctx.form.get("key_type"),
+                                 ctx.form.get("client_key_type"))
         except KNOWN_ERRORS as e:
             return self.users_page(ctx, name, errors=[str(e)])
         return self.users_page(ctx, name, notes=["The CA and the user list are created."])
@@ -592,10 +599,11 @@ class App:
         values = optforms.values_from_config(cfg, self.store.opts)
         ext = storemod.externals_text(self.store.externals(name)) if self.store.managed(name) else ""
         kt = self.store.key_type(name) if self.store.managed(name) else None
+        ckt = self.store.client_key_type(name) if self.store.managed(name) else None
         clients = self.store.clients(name) if self.store.managed(name) else None
         body = views.config_form_html(
             name, self.store.options, values, optforms.unmanaged_lines(cfg, self.store.opts),
-            cfg.block_tags(), ext, notes, errors, kt, clients)
+            cfg.block_tags(), ext, notes, errors, kt, clients, ckt, self.store.cert_details(name))
         return self.page(ctx, "Config", body, name, "config")
 
     def post_config_preview(self, ctx, name):
@@ -606,6 +614,7 @@ class App:
             try:
                 storemod.parse_externals(ext_text)
                 pki.check_key_type(ctx.form.get("key_type") or pki.DEFAULT_KEY_TYPE)
+                pki.check_key_type(ctx.form.get("client_key_type") or pki.DEFAULT_CLIENT_KEY_TYPE)
                 if ctx.form.get("clients", "openvpn") not in storemod.CLIENT_MODES:
                     raise storemod.StoreError("the clients value is openvpn or noirvpn")
             except (storemod.StoreError, pki.PkiError) as e:
@@ -620,6 +629,7 @@ class App:
             pend.pop(next(iter(pend)))
         pend[pid] = {"name": name, "text": text, "externals": ext_text,
                      "key_type": ctx.form.get("key_type"), "clients": ctx.form.get("clients"),
+                     "client_key_type": ctx.form.get("client_key_type"),
                      "ok": ok, "old": old}
         body = views.diff_html(self.store.diff(old, text, name), ok, out, pid, name)
         return self.page(ctx, "Preview", body, name, "config")
@@ -628,7 +638,8 @@ class App:
         values, _ = optforms.parse_form(form, self.store.opts)
         return views.config_form_html(name, self.store.options, values, [], [],
                                       form.get("externals", ""), key_type=form.get("key_type"),
-                                      clients=form.get("clients"))
+                                      clients=form.get("clients"),
+                                      client_key_type=form.get("client_key_type"))
 
     def post_config_apply(self, ctx, name):
         self.need_server(name)
@@ -644,7 +655,7 @@ class App:
             self.store.write_config(name, pend["text"])
             if self.store.managed(name):
                 self.store.set_externals(name, pend["externals"], ctx.actor, pend["key_type"],
-                                         pend.get("clients"))
+                                         pend.get("clients"), pend.get("client_key_type"))
         audit_log.info("user=%s action=config.write server=%s", ctx.actor, name)
         return self.config_page(ctx, name, notes=[
             "The config is written. Restart the server, or use Reload config, to apply it."])
@@ -810,6 +821,18 @@ class Server(http.server.ThreadingHTTPServer):
         if ctx is not None:
             self.socket = ctx.wrap_socket(self.socket, server_side=True,
                                           do_handshake_on_connect=False)
+
+    def handle_error(self, request, client_address):
+        # A browser that has not accepted the self-signed certificate ends the handshake
+        # with an alert. That is normal on a first visit, so it gets one log line.
+        err = sys.exc_info()[1]
+        if isinstance(err, ssl.SSLError):
+            log.info("TLS handshake with %s failed: %s (the browser has not accepted the "
+                     "certificate yet?)", client_address[0], err.reason or err)
+        elif isinstance(err, (ConnectionError, socket.timeout, OSError)):
+            log.debug("connection from %s ended: %s", client_address[0], err)
+        else:
+            super().handle_error(request, client_address)
 
 
 def tls_context(crt, key):

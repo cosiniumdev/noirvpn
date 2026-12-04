@@ -4,12 +4,15 @@ Passwords go to openssl through a pipe (-passin fd:N, -passout fd:N), never
 through the argument list. Private keys of clients stay in memory.
 """
 import base64
+import calendar
+import functools
 import hashlib
 import os
 import re
 import secrets
 import subprocess
 import tempfile
+import time
 
 import fsutil
 
@@ -27,8 +30,15 @@ KEY_TYPES = {
     "ed25519": ["-algorithm", "ED25519"],
     "ec-p256": ["-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
     "rsa-3072": ["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072"],
+    "mldsa44": ["-algorithm", "ML-DSA-44"],
+    "mldsa65": ["-algorithm", "ML-DSA-65"],
+    "mldsa87": ["-algorithm", "ML-DSA-87"],
 }
-DEFAULT_KEY_TYPE = "ed25519"
+# The key of the CA and the server certificate, and of each new client certificate.
+DEFAULT_KEY_TYPE = "mldsa87"
+DEFAULT_CLIENT_KEY_TYPE = "mldsa65"
+# Types that exist for stock OpenVPN clients and for client apps that are not updated yet.
+LEGACY_KEY_TYPES = ("ed25519", "ec-p256", "rsa-3072")
 
 
 class PkiError(Exception):
@@ -37,7 +47,7 @@ class PkiError(Exception):
 
 def check_key_type(key_type):
     if key_type not in KEY_TYPES:
-        raise PkiError("the key type must be ed25519, ec-p256 or rsa-3072")
+        raise PkiError("the key type must be ed25519, ec-p256, rsa-3072, mldsa44, mldsa65 or mldsa87")
     return key_type
 
 
@@ -154,8 +164,8 @@ def check_csr(text):
         bits = re.search(r"Public-Key: \((\d+) bit\)", info)
         if not bits or int(bits.group(1)) < 2048:
             raise PkiError("the RSA key of the request is smaller than 2048 bits")
-    elif alg not in ("id-ecPublicKey", "ED25519"):
-        raise PkiError("the key type of the request is not supported; use Ed25519, EC or RSA")
+    elif alg not in ("id-ecPublicKey", "ED25519", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
+        raise PkiError("the key type of the request is not supported; use Ed25519, ML-DSA, EC or RSA")
     pub = openssl(["req", "-noout", "-pubkey"], input=csr)
     pin = pin_from_spki_der(openssl(["pkey", "-pubin", "-outform", "DER"], input=pub))
     return csr.decode(), pin
@@ -182,6 +192,85 @@ def cert_info(pem):
             "not_after": info.get("notAfter", "")}
 
 
+CERT_BLOCK = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
+SUMMARY_MAX_CERTS = 4
+EXT_LABELS = {"X509v3 Subject Alternative Name": "names", "X509v3 Basic Constraints": "basic",
+              "X509v3 Extended Key Usage": "eku"}
+
+
+def cert_summaries(text):
+    """The main values of each certificate in a PEM text (at most 4): a list of (label, value) lists."""
+    return [list(cert_summary(m.group(0) + "\n")) for m in CERT_BLOCK.finditer(text or "")][:SUMMARY_MAX_CERTS]
+
+
+@functools.lru_cache(maxsize=32)
+def cert_summary(pem):
+    """The main values of one certificate in PEM form, as (label, value) pairs."""
+    data = pem.encode()
+    out = openssl(["x509", "-noout", "-nameopt", "RFC2253", "-subject", "-issuer", "-serial",
+                   "-startdate", "-enddate", "-fingerprint", "-sha256",
+                   "-ext", "subjectAltName,basicConstraints,extendedKeyUsage"], input=data)
+    f, ext, cur = {}, {}, None
+    for line in out.decode("utf-8", "replace").splitlines():
+        if line.startswith(" ") and cur:
+            ext[cur] = (ext.get(cur, "") + " " + line.strip()).strip()
+            continue
+        head = line.split(":", 1)[0]
+        cur = EXT_LABELS.get(head)
+        if cur is None:
+            k, _, v = line.partition("=")
+            f[k.strip().lower()] = v.strip()
+    text = openssl(["x509", "-noout", "-text"], input=data).decode("utf-8", "replace")
+    until = _cert_time(f.get("notafter", ""))
+    days = int((until - time.time()) // 86400) if until else None
+    left = "" if days is None else (" (expired)" if days < 0 else " (%d days left)" % days)
+    usage = ["CA" if "CA:TRUE" in ext.get("basic", "") else "",
+             ext.get("eku", "").replace("TLS Web Server Authentication", "TLS server")
+                               .replace("TLS Web Client Authentication", "TLS client")]
+    issuer = f.get("issuer", "")
+    rows = [("Subject", f.get("subject", "")),
+            ("Issuer", issuer + (" (self-signed)" if issuer and issuer == f.get("subject") else "")),
+            ("Key", _key_text(text)),
+            ("Signature", _first(r"Signature Algorithm: (\S+)", text)),
+            ("Serial", f.get("serial", "").upper()),
+            ("Valid from", _date_text(f.get("notbefore", ""))),
+            ("Valid until", _date_text(f.get("notafter", "")) + left),
+            ("Names", ext.get("names", "")),
+            ("Usage", ", ".join(u for u in usage if u)),
+            ("SHA-256", f.get("sha256 fingerprint", "")),
+            ("Pin", pin_from_pem(pem))]
+    return tuple((k, v) for k, v in rows if v)
+
+
+def _first(pattern, text):
+    m = re.search(pattern, text)
+    return m.group(1) if m else ""
+
+
+def _key_text(text):
+    alg = _first(r"Public Key Algorithm: (\S+)", text)
+    if alg == "id-ecPublicKey":
+        curve = _first(r"NIST CURVE: (\S+)", text) or _first(r"ASN1 OID: (\S+)", text)
+        return "EC " + curve if curve else "EC"
+    if alg.startswith("rsa"):
+        bits = _first(r"Public-Key: \((\d+) bit\)", text)
+        return "RSA " + bits if bits else "RSA"
+    return {"ED25519": "Ed25519", "ED448": "Ed448"}.get(alg, alg)
+
+
+def _cert_time(text):
+    """Seconds since the epoch of an openssl date such as "Dec  3 10:13:23 2026 GMT", or None."""
+    try:
+        return calendar.timegm(time.strptime(" ".join(text.split()), "%b %d %H:%M:%S %Y %Z"))
+    except ValueError:
+        return None
+
+
+def _date_text(text):
+    t = _cert_time(text)
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if t is not None else text
+
+
 def cert_expires_within(path, seconds):
     """True when the certificate ends within the time, or cannot be read."""
     try:
@@ -190,6 +279,31 @@ def cert_expires_within(path, seconds):
         return False
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return True
+
+
+# Key algorithms that every TLS client and middlebox accepts, as openssl names them. The
+# daemon also takes Ed25519 for the outer TLS, but the chrome ClientHello of a client does not.
+OUTER_TLS_ALGORITHMS = ("id-ecPublicKey", "rsaEncryption", "rsassaPss")
+
+
+def cert_fits_outer_tls(path):
+    """True when the certificate in the file has an ECDSA or RSA key."""
+    out = openssl(["x509", "-in", path, "-noout", "-text"]).decode("utf-8", "replace")
+    m = re.search(r"Public Key Algorithm: (\S+)", out)
+    return bool(m) and m.group(1) in OUTER_TLS_ALGORITHMS
+
+
+def key_matches_cert(cert_path, key_path):
+    """True when the private key in key_path belongs to the certificate in cert_path.
+
+    An encrypted key raises PkiError: the empty passphrase stops openssl from asking for one.
+    """
+    try:
+        key_pub = openssl(["pkey", "-in", key_path, "-passin", "pass:", "-pubout", "-outform", "DER"])
+    except PkiError:
+        raise PkiError("cannot read a private key from the file (an encrypted key does not work)")
+    cert_pub = openssl(["x509", "-in", cert_path, "-noout", "-pubkey"])
+    return key_pub == openssl(["pkey", "-pubin", "-outform", "DER"], input=cert_pub)
 
 
 def fingerprint_sha256(path):
@@ -225,7 +339,7 @@ def san_list(hosts):
     return sans
 
 
-def make_self_signed(crt_path, key_path, cn, hosts, days=825, mode_key=0o600):
+def make_self_signed(crt_path, key_path, cn, hosts, days=825, mode_key=0o600, group=False):
     sans = san_list(hosts)
     key = generate_key("ec-p256")
     with tempfile.TemporaryDirectory(prefix="noirconf-") as tmp:
@@ -238,8 +352,8 @@ def make_self_signed(crt_path, key_path, cn, hosts, days=825, mode_key=0o600):
                        "-addext", "basicConstraints=critical,CA:FALSE",
                        "-addext", "keyUsage=critical,digitalSignature",
                        "-addext", "extendedKeyUsage=serverAuth"])
-    fsutil.atomic_write(key_path, key, mode=mode_key)
-    fsutil.atomic_write(crt_path, crt, mode=0o644)
+    fsutil.atomic_write(key_path, key, mode=mode_key, group=group)
+    fsutil.atomic_write(crt_path, crt, mode=0o644, group=group)
 
 
 # The CA of one server
@@ -284,8 +398,9 @@ authorityKeyIdentifier = keyid
 
 
 class CA:
-    def __init__(self, pki_dir, key_type=DEFAULT_KEY_TYPE):
+    def __init__(self, pki_dir, key_type=DEFAULT_KEY_TYPE, client_key_type=None):
         self.key_type = check_key_type(key_type)
+        self.client_key_type = check_key_type(client_key_type or DEFAULT_CLIENT_KEY_TYPE)
         if "$" in pki_dir or "\n" in pki_dir:
             raise PkiError("the folder name has a character that openssl.cnf cannot hold")
         self.dir = os.path.abspath(pki_dir)
@@ -358,7 +473,7 @@ class CA:
 
         The key is returned in memory only. With a passphrase, it is encrypted.
         """
-        key = generate_key(self.key_type)
+        key = generate_key(self.client_key_type)
         csr = openssl(["req", "-new", "-key", "/dev/stdin", "-subj", "/CN=" + cn], input=key)
         crt = self._sign(csr, EXT_CLIENT, CLIENT_DAYS)
         serial = cert_serial(crt)
