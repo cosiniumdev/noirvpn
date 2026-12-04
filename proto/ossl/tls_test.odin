@@ -533,6 +533,63 @@ mldsa_with_classical_group :: proc(t: ^testing.T) {
 	testing.expect(t, strings.equal_fold(tls_negotiated_group_name(&p.c), "X25519"))
 }
 
+// tls_summary: the version, cipher suite, group and peer key type of a finished
+// handshake, on both ends.
+@(test)
+tls_summary_of_handshakes :: proc(t: ^testing.T) {
+	Case :: struct {
+		client, server: Identity,
+		groups:         string,
+		group_pq:       bool,
+		client_key:     Pub_Key_Type,
+		server_key:     Pub_Key_Type,
+	}
+	cases := [?]Case {
+		{MLDSA_CLIENT, MLDSA_SERVER, "X25519MLKEM768:X25519", true, .Mldsa65, .Mldsa65},
+		{ED_CLIENT, ED_SERVER, "X25519", false, .Ed25519, .Ed25519},
+		{P256_CLIENT, P256_SERVER, "SecP384r1MLKEM1024", true, .P256, .P256},
+		{ED_CLIENT, MLDSA_SERVER, "secp256r1", false, .Ed25519, .Mldsa65},
+	}
+	for c, i in cases {
+		p: Pair
+		defer pair_destroy(&p)
+		if !pair_init(t, &p, pinned(.Client, c.client, c.groups), pinned(.Server, c.server, c.groups)) {
+			continue
+		}
+		before := tls_summary(&p.c)
+		testing.expectf(t, !before.ok, "case %d: a summary before the handshake", i)
+		if !handshake_ok(t, &p) {
+			continue
+		}
+		cs, ss := tls_summary(&p.c), tls_summary(&p.s)
+		testing.expectf(t, cs.ok && ss.ok, "case %d: no summary", i)
+		testing.expectf(t, tls_name_text(&cs.version) == "TLSv1.3", "case %d: version %q", i, tls_name_text(&cs.version))
+		testing.expectf(t, tls_name_text(&cs.cipher) != "" && tls_name_text(&cs.cipher) == tls_name_text(&ss.cipher), "case %d: cipher %q", i, tls_name_text(&cs.cipher))
+		group := tls_name_text(&cs.group)
+		testing.expectf(t, strings.equal_fold(group, tls_name_text(&ss.group)), "case %d: groups %q and %q", i, group, tls_name_text(&ss.group))
+		testing.expectf(t, tls_group_is_pq(group) == c.group_pq, "case %d: group %q", i, group)
+		testing.expectf(t, cs.peer_key == c.server_key, "case %d: server key %v", i, cs.peer_key)
+		testing.expectf(t, ss.peer_key == c.client_key, "case %d: client key %v", i, ss.peer_key)
+	}
+}
+
+@(test)
+pq_names :: proc(t: ^testing.T) {
+	for g in ([]string{"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM768", "mlkem1024", "X25519Kyber768Draft00"}) {
+		testing.expectf(t, tls_group_is_pq(g), "%s is post-quantum", g)
+	}
+	for g in ([]string{"x25519", "X25519", "secp256r1", "P-384", "ffdhe2048", "", "MLKE"}) {
+		testing.expectf(t, !tls_group_is_pq(g), "%s is classical", g)
+	}
+	for k in Pub_Key_Type {
+		pq := k == .Mldsa44 || k == .Mldsa65 || k == .Mldsa87
+		testing.expectf(t, pub_key_type_is_pq(k) == pq, "%v", k)
+		testing.expectf(t, pub_key_type_name(k) != "", "%v has a name", k)
+	}
+	testing.expect_value(t, pub_key_type_name(.Mldsa65), "ML-DSA-65")
+	testing.expect_value(t, pub_key_type_name(.P256), "ECDSA P-256")
+}
+
 // --- key pinning ---
 
 // Both hybrid groups, in the lists of a server or desktop and of a phone. When

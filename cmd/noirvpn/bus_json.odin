@@ -7,7 +7,9 @@ import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "noir:bus"
+import "noir:engine"
 import "noir:proto/config"
+import "noir:proto/ossl"
 import "noir:server"
 
 // The pure part of the bus glue: JSON of events and results, maps from daemon
@@ -71,6 +73,7 @@ Peer_View :: struct {
 	vpn6:         Maybe([16]u8),
 	cipher:       string,
 	data_format:  string, // "baseline" or "epoch"; empty before the session is active
+	handshake:    ossl.Tls_Summary, // what the last TLS handshake agreed; ok is false before
 	connected_at: Maybe(time.Time),
 	bytes_in:     u64,
 	bytes_out:    u64,
@@ -119,6 +122,7 @@ write_peer_fields :: proc(w: ^bus.Writer, v: ^Peer_View) {
 	}
 	bus.kv_str_or_null(w, "cipher", v.cipher, v.cipher != "")
 	bus.kv_str_or_null(w, "data_format", v.data_format, v.data_format != "")
+	engine.write_handshake(w, &v.handshake, "client_key")
 	if t, ok := v.connected_at.?; ok {
 		buf: [24]u8
 		bus.kv_str(w, "connected_at", ts_text(t, &buf))

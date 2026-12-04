@@ -3,9 +3,10 @@
 
 package main
 
-// Settings view: the display size and About.
+// Settings view: the display size, the log of the service and About.
 
 import "core:math"
+@(require) import "core:os" // service_log_file: Windows and macOS only
 import mu "vendor:microui"
 import sdl "vendor:sdl3"
 import "ui"
@@ -115,9 +116,78 @@ view_settings :: proc(app: ^App) {
 	gap(app, GROUP_PAD_Y + 1)
 	ui.group_end(u, g, app.cy - y0)
 	gap(app, 20)
+	service_log_group(app)
 	about(app)
 	gap(app, 20)
 	scroll_end(app)
+}
+
+// service_log_group: the log file of the service and a button that shows it
+// in the file manager. A service that logs to the journal or to its stderr
+// has no file.
+service_log_group :: proc(app: ^App) {
+	u := &app.u
+	path := service_log_file(app)
+	section(app, "SERVICE LOG")
+	gr := row(app, 0)
+	y0 := app.cy
+	g := ui.group_begin(u, {gr.x, y0, gr.w, 0})
+	gap(app, 1 + GROUP_PAD_Y)
+	if path != "" {
+		_ = copy_row(app, "File", path, "log-path")
+		gap(app, 10)
+		rr := inner(app, 35)
+		sw := i32(math.ceil(ui.button_width(u, "Show in folder", .Secondary)))
+		if ui.button(u, {rr.x, rr.y, sw, 35}, "Show in folder", .Secondary, true, ui.SURFACE) {
+			log_show(app)
+		}
+		if app.log_note != "" {
+			gap(app, 8)
+			group_caption(app, app.log_note, ui.ERROR)
+		}
+	} else if app.link.log_journal || app.link.kind == .Sim {
+		group_caption(app, "System journal (journalctl)", ui.TEXT)
+	} else {
+		group_caption(app, "Standard error of the service", ui.TEXT)
+	}
+	gap(app, GROUP_PAD_Y + 1)
+	ui.group_end(u, g, app.cy - y0)
+	gap(app, 20)
+}
+
+// service_log_file is the log file of the service, or "". Without one from
+// the status of the service (no service, or an older one), it is the file of
+// the packaged service when that file exists.
+service_log_file :: proc(app: ^App) -> string {
+	if app.link.log_file != "" || app.link.kind == .Sim {
+		return app.link.log_file
+	}
+	when ODIN_OS == .Windows {
+		base, ok := os.lookup_env("ProgramData", context.temp_allocator)
+		if !ok || base == "" {
+			base = `C:\ProgramData`
+		}
+		p := tprint(`%s\noirvpn\%s.log`, base, DESKTOP_NAME)
+		if os.exists(p) {
+			return p
+		}
+	} else when ODIN_OS == .Darwin {
+		if os.exists(MANAGE_LOG) {
+			return MANAGE_LOG
+		}
+	}
+	return ""
+}
+
+// log_show shows the log file of the service in its folder (Explorer and
+// Finder select it). False when there is no file or the folder could not be shown.
+log_show :: proc(app: ^App) -> bool {
+	path := service_log_file(app)
+	if path == "" {
+		return false
+	}
+	set_text(&app.log_note, path_action(app, path, true))
+	return app.log_note == ""
 }
 
 // about draws About with no box, centred: the logo, and the version and the

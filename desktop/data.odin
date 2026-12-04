@@ -107,6 +107,15 @@ Conn :: struct {
 	mss4, mss6:  int, // TCP MSS clamp; 0 = none
 	peer_id:     int, // -1 = not known
 	pushed:      [dynamic]string, // the pushed option lines
+	// What the TLS handshake of the control channel agreed (the `handshake`
+	// object of the settings); hs_ok is false when the service did not say.
+	hs_ok:       bool,
+	hs_tls:      string, // "TLSv1.3"
+	hs_cipher:   string, // "TLS_AES_256_GCM_SHA384"
+	hs_group:    string, // key exchange: "X25519MLKEM768", "x25519"
+	hs_group_pq: bool,
+	hs_key:      string, // the server key: "ML-DSA-65", "Ed25519"
+	hs_key_pq:   bool,
 }
 
 // Plan scripts what a simulated connect does.
@@ -163,6 +172,10 @@ conn_settings_clear :: proc(c: ^Conn) {
 	set_text(&c.peer4, "")
 	c.redirect = false
 	c.settings_ok = false
+	for s in ([?]^string{&c.hs_tls, &c.hs_cipher, &c.hs_group, &c.hs_key}) {
+		set_text(s, "")
+	}
+	c.hs_ok, c.hs_group_pq, c.hs_key_pq = false, false, false
 }
 
 // conn_sample adds one rate sample (bit/s) to the series.
@@ -285,6 +298,11 @@ conn_up :: proc(c: ^Conn, now: f64) {
 		append(&c.pushed, strings.clone(l))
 	}
 	c.mtu, c.mss4, c.mss6, c.peer_id = 1500, 1380, 1360, 3
+	c.hs_ok, c.hs_group_pq, c.hs_key_pq = true, true, true
+	set_text(&c.hs_tls, "TLSv1.3")
+	set_text(&c.hs_cipher, "TLS_AES_256_GCM_SHA384")
+	set_text(&c.hs_group, "X25519MLKEM768")
+	set_text(&c.hs_key, "ML-DSA-65")
 	c.settings_ok = true
 	conn_push(c)
 }

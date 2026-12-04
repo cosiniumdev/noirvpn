@@ -1432,6 +1432,42 @@ test_client_tls_proto :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_client_remote_literal_uses_its_own_family :: proc(t: ^testing.T) {
+	cfg := load_client(
+		"remote 192.0.2.1 1194 udp6\nremote 2001:db8::1 443 tcp4-client\nremote [2001:db8::2] 443 tls4-client\n" +
+		"remote 192.0.2.3 1194 udp4\nremote b.example 1194 udp6\n<connection>\nremote 192.0.2.4 1194 udp6\n</connection>\n",
+	)
+	defer destroy(&cfg)
+	if !expect_clean(t, cfg.diags) {
+		return
+	}
+	c := cfg.client.connections
+	testing.expect_value(t, len(c), 7) // the base config has one remote too
+	if len(c) != 7 {
+		return
+	}
+	want := [7]Family{.Any, .Any, .Any, .Any, .V4, .V6, .Any}
+	for w, i in want {
+		testing.expectf(t, c[i].family == w, "remote %d (%s): family %v, want %v", i, c[i].host, c[i].family, w)
+	}
+	expect_warning(t, cfg.diags, 13, "remote 192.0.2.1 is an IPv4 address, so the IPv6-only protocol is ignored")
+	expect_warning(t, cfg.diags, 14, "remote 2001:db8::1 is an IPv6 address, so the IPv4-only protocol is ignored")
+	expect_warning(t, cfg.diags, 15, "remote [2001:db8::2] is an IPv6 address")
+	expect_warning(t, cfg.diags, 0, "remote 192.0.2.4 is an IPv4 address")
+	testing.expect(t, !has_diag(cfg.diags, .Warning, 0, "remote 192.0.2.3"))
+	testing.expect(t, !has_diag(cfg.diags, .Warning, 0, "remote b.example"))
+
+	// The family of a global `proto` too.
+	g := load_client("proto udp6\nremote 192.0.2.5 1194\n")
+	defer destroy(&g)
+	if expect_clean(t, g.diags) && len(g.client.connections) == 2 {
+		testing.expect_value(t, g.client.connections[0].family, Family.V6)
+		testing.expect_value(t, g.client.connections[1].family, Family.Any)
+		expect_warning(t, g.diags, 14, "remote 192.0.2.5 is an IPv4 address")
+	}
+}
+
+@(test)
 test_client_tls_remotes_mix_with_udp_and_tcp :: proc(t: ^testing.T) {
 	cfg := load_client("remote a.example 1194 udp\nremote b.example 8443 tcp-client\nremote c.example 443 tls-client\nremote d.example 443 tls6-client\n")
 	if expect_clean(t, cfg.diags) {

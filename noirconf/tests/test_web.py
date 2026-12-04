@@ -272,6 +272,21 @@ class PagesTest(WebCase):
         self.assertIn("&lt;script&gt;", text)
         self.assertIn("Kick", text)
 
+    def test_peers_key_exchange(self):
+        peers = [{"session": "s-1", "name": "a", "state": "active",
+                  "handshake": {"group": "X25519MLKEM768", "group_pq": True}},
+                 {"session": "s-2", "name": "b", "state": "active",
+                  "handshake": {"group": "x25519<", "group_pq": False}},
+                 {"session": "s-3", "name": "c", "state": "handshake", "handshake": None}]
+        self.daemon.rep.handler = lambda p: json.dumps({
+            "v": 1, "id": json.loads(p)["id"], "ok": True,
+            "result": {"count": 3, "peers": peers}}).encode()
+        s, r, text = self.c.get("/s/server/peers")
+        self.assertIn("<th>Key exchange</th>", text)
+        self.assertIn('<span class="tag tag-ok" title="X25519MLKEM768">Post-quantum</span>', text)
+        self.assertIn('<span class="tag tag-off" title="x25519&lt;">Classical</span>', text)
+        self.assertEqual(text.count("<span class=\"tag"), 2)
+
     def test_kick(self):
         s, r, text = self.post("/s/server/kick", {"session": "s-1"})
         self.assertEqual(s, 200)
@@ -303,12 +318,17 @@ class PagesTest(WebCase):
 
     def test_profile_download(self):
         self.post("/s/server/users/add", {"user": "alice"})
+        # The space, "@" and "!" are not base64 characters, so the passphrase
+        # cannot show up by chance in the PEM text of the profile.
+        phrase = "p@ss phrase!"
         s, r, text = self.c.post("/s/server/u/alice/profile", {
-            "csrf": self.csrf(), "remote": "all", "mode": "generate", "pass1": "pp", "pass2": "pp"})
+            "csrf": self.csrf(), "remote": "all", "mode": "generate", "pass1": phrase, "pass2": phrase})
         self.assertEqual(s, 200)
         self.assertIn('attachment; filename="server-alice.ovpn"', r.getheader("Content-Disposition"))
         self.assertIn("ENCRYPTED PRIVATE KEY", text)
-        self.assertNotIn("pp\n", text.split("<key>")[0])
+        self.assertNotIn(phrase, text)
+        key = text.split("<key>")[1].split("</key>")[0].strip().encode()
+        self.assertTrue(pki.decrypt_check(key, phrase))
         s, r, text = self.c.post("/s/server/u/alice/profile", {
             "csrf": self.csrf(), "remote": "all", "mode": "generate", "pass1": "a", "pass2": "b"})
         self.assertIn("not the same", text)

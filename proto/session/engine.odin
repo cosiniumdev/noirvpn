@@ -191,6 +191,7 @@ drive_tls :: proc(s: ^Session, now: Time) -> (changed: bool) {
 		s.peer_key, s.peer_key_ok = ossl.tls_peer_key(&ks.tls)
 	}
 	if !ks.km_sent {
+		s.handshake = ossl.tls_summary(&ks.tls)
 		if !send_key_method(s, now) {
 			return false
 		}

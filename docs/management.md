@@ -184,7 +184,7 @@ A server publishes these. A session goes through `peer.handshake`, then
 
 | Topic | When | Key fields |
 |-------|------|------------|
-| `peer.handshake` | TLS is done and the identity is known. | `session`, `name`, `pin`, `real_addr`, `proto` |
+| `peer.handshake` | TLS is done and the identity is known. | `session`, `name`, `pin`, `real_addr`, `proto`, `handshake` |
 | `peer.auth_pending` | The login waits for a controller. | As `peer.handshake`, and `identity_source`, `web_auth`, `proofs`, `peer_info`, `timeout_s`, `deadline` |
 | `peer.connect` | The session is active. | The [peer object](#the-peer-object) and `push` |
 | `peer.rekey` | The session has a new key. | `session`, `peer_id`, `key_id`, `by` (`peer` or `local`), `count` |
@@ -208,14 +208,25 @@ A client publishes these:
 | Topic | When | Key fields |
 |-------|------|------------|
 | `client.state` | The connection state changed. | `state`, `prev`, `reason`, `remote`, `attempt`, `datapath` |
-| `client.tunnel_settings` | The pushed settings, once per connection, before `up`. | `peer_id`, `cipher`, `ifconfig`, `mtu`, `routes`, `dns_servers`, `dns_domains`, `redirect_gateway`, `push` |
+| `client.tunnel_settings` | The pushed settings, once per connection, before `up`. | `peer_id`, `cipher`, `handshake`, `ifconfig`, `mtu`, `routes`, `dns_servers`, `dns_domains`, `redirect_gateway`, `push` |
 | `client.auth_needed` | The daemon needs credentials. Respond with `auth.supply`. | `kind` (`credentials` or `key_pass`), `reason`, `username` |
 | `acl.deny` | The inbound filter (`allow-inbound`) dropped a packet. At most 10 each second. | `reason`, `proto`, `src`, `dst`, `sport`, `dport`, `skipped` |
 | `acl.forward` | A connection of a port forward (`forward`) opened or closed. At most 20 each second. | `what` (`open` or `close`), `proto`, `port`, `peer`, `peer_port`, `target`; on `close` also `bytes_in`, `bytes_out`
 | `acl.rules` | A reload changed the `allow-inbound` or `forward` rules. | `filter`, `source`, `rules`, `forwards`, `pending` |, `reason` |
 
 The client states are `waiting`, `connecting`, `handshake`, `up`, `closing` and
-`stopped`. The `dns_servers` and `dns_domains` fields let a helper that runs
+`stopped`.
+
+`handshake` tells what the TLS handshake of the control channel agreed. It is
+also in `status`, under `client.settings`, and is `null` before the first
+handshake. The fields describe the last handshake, and a renegotiation is a new
+handshake.
+
+| Field | Meaning |
+|-------|---------|
+| `tls`, `cipher` | The TLS version and cipher suite, for example `TLSv1.3` and `TLS_AES_256_GCM_SHA384`. |
+| `group`, `group_pq` | The key exchange group, for example `X25519MLKEM768` or `x25519`, and `true` when it uses ML-KEM (post-quantum). |
+| `server_key`, `server_key_pq` | The key type of the server certificate, for example `ML-DSA-65` or `Ed25519`, and `true` for ML-DSA (post-quantum). | The `dns_servers` and `dns_domains` fields let a helper that runs
 without root apply the DNS settings (see [DNS](client.md#dns)).
 
 ```json
@@ -237,6 +248,7 @@ object. All keys are present. A value that does not apply yet is `null`.
 | `backend` | `daemon`, `service` (`datapath udco`) or `kernel` (`datapath dco`). |
 | `vpn4`, `vpn6` | The tunnel addresses. |
 | `cipher`, `data_format` | For example `AES-256-GCM`, and `epoch` or `baseline`. |
+| `handshake` | What the TLS handshake agreed, as in `client.tunnel_settings`, with `client_key` and `client_key_pq` for the key type of the client certificate. |
 | `connected_at` | When the session became active. |
 | `bytes_in`, `bytes_out`, `packets_in`, `packets_out` | The counters. |
 | `proofs` | The checks that the daemon made: `pin`, `chain`, `password`. Empty when it checked nothing. |
@@ -486,9 +498,12 @@ printf '%s\n' "$PASSWORD" | noirvpnctl auth-supply --username carol --password-s
 
 ```
 $ noirvpnctl peers
-SESSION  NAME   STATE   PROTO  REAL_ADDR          VPN4      VPN6  CONNECTED                 IN    OUT
-s-17     alice  active  udp    203.0.113.5:51000  10.8.0.6  -     2026-01-15T09:26:53.589Z  1.2K  3.4M
+SESSION  NAME   STATE   PROTO  PQ   REAL_ADDR          VPN4      VPN6  CONNECTED                 IN    OUT
+s-17     alice  active  udp    yes  203.0.113.5:51000  10.8.0.6  -     2026-01-15T09:26:53.589Z  1.2K  3.4M
 ```
+
+`PQ` is `yes` when the key exchange of the session is post-quantum (`group_pq`
+of the `handshake` object).
 
 | Exit code | Meaning |
 |-----------|---------|

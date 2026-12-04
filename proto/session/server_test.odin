@@ -485,6 +485,16 @@ duo_client_peer_key :: proc(t: ^testing.T) {
 	testing.expect(t, ok, "no peer key")
 	testing.expect_value(t, key.spki_sha256, ossl.sha256(P256_SERVER_SPKI))
 	testing.expect_value(t, key.cert_sha256, ossl.sha256(P256_SERVER_DER))
+
+	// Both ends keep what the handshake agreed; each peer key is the other's.
+	ch := session_handshake(&d.peers[0].c)
+	sh := session_handshake(&duo_slot(d).s)
+	testing.expect(t, ch.ok && sh.ok, "no handshake summary")
+	testing.expect_value(t, ch.peer_key, ossl.Pub_Key_Type.P256)
+	testing.expect_value(t, sh.peer_key, ossl.Pub_Key_Type.P256)
+	testing.expect_value(t, ossl.tls_name_text(&ch.version), "TLSv1.3")
+	testing.expect(t, ossl.tls_name_text(&ch.group) != "", "no group")
+	testing.expect_value(t, ossl.tls_name_text(&ch.cipher), ossl.tls_name_text(&sh.cipher))
 }
 
 other_pin :: proc(d: ^Duo) {

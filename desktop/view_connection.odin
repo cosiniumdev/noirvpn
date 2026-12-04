@@ -337,12 +337,13 @@ telemetry :: proc(app: ^App) {
 	dash :: proc(s: string) -> string {
 		return s if s != "" else "–"
 	}
-	rows := [7][2]string {
+	rows := [8][2]string {
 		{"Received", tprint("%s  ·  %d packets", fmt_bytes(c.rx_bytes), c.rx_packets)},
 		{"Sent", tprint("%s  ·  %d packets", fmt_bytes(c.tx_bytes), c.tx_packets)},
 		{"Your address", dash(c.address)},
 		{"Server address", dash(c.peer4)},
 		{"Cipher", dash(c.cipher)},
+		{"Key exchange", c.hs_ok ? pq_label(c.hs_group_pq) : "–"},
 		{"Data format", dash(c.data_format)},
 		{"Data path", dash(datapath_label(c.datapath))},
 	}
@@ -395,6 +396,17 @@ more_cards :: proc(app: ^App, up: bool) {
 			{label = "Peer ID", value = c.peer_id >= 0 ? tprint("%d", c.peer_id) : "–"},
 		}
 		kv_card(app, "Tunnel", lines[:])
+		if c.hs_ok {
+			gap(app, CARD_GAP)
+			sec := [?]Kv {
+				{label = "Key exchange", value = pq_label(c.hs_group_pq)},
+				{label = "Group", value = c.hs_group},
+				{label = "Server key", value = c.hs_key, muted = pq_word(c.hs_key_pq)},
+				{label = "TLS", value = c.hs_tls},
+				{label = "TLS cipher", value = c.hs_cipher},
+			}
+			kv_card(app, "Security", sec[:])
+		}
 		if len(c.pushed) > 0 {
 			gap(app, CARD_GAP)
 			pushed := make([]Kv, len(c.pushed), context.temp_allocator)
@@ -428,6 +440,16 @@ more_cards :: proc(app: ^App, up: bool) {
 		copy_text(app, l.log_file)
 	}
 	gap(app, CARD_GAP)
+}
+
+// pq_word says whether a key exchange or a server key resists quantum
+// computers; pq_label is the same word as a value of its own.
+pq_word :: proc(pq: bool) -> string {
+	return "post-quantum" if pq else "classical"
+}
+
+pq_label :: proc(pq: bool) -> string {
+	return "Post-quantum" if pq else "Classical"
 }
 
 // Kv is one line of a card: a label (or "") and a value, bold when it comes

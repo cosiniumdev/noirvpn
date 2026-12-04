@@ -843,6 +843,14 @@ apply_tunnel_settings :: proc(c: ^Conn, data: json.Value) {
 	c.mss6 = int(jint(data, "mss6"))
 	c.peer_id = jhas(data, "peer_id") ? int(jint(data, "peer_id")) : -1
 	c.redirect = jbool(data, "redirect_gateway")
+	if hs := jobj(data, "handshake"); hs != nil {
+		set_text(&c.hs_tls, jstr(hs, "tls"))
+		set_text(&c.hs_cipher, jstr(hs, "cipher"))
+		set_text(&c.hs_group, jstr(hs, "group"))
+		set_text(&c.hs_key, jstr(hs, "server_key"))
+		c.hs_group_pq, c.hs_key_pq = jbool(hs, "group_pq"), jbool(hs, "server_key_pq")
+		c.hs_ok = c.hs_group != ""
+	}
 	c.settings_ok = true
 }
 

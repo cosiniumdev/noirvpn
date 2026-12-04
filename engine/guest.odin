@@ -98,9 +98,10 @@ Res_Job :: struct {
 }
 
 Res_Result :: struct {
-	gen:   u64,
-	addrs: []cnet.Address,
-	ok:    bool,
+	gen:    u64,
+	addrs:  []cnet.Address,
+	ok:     bool,
+	family: config.Family, // of the job
 }
 
 // Helper thread for name lookups. One job at a time: a new job replaces one
@@ -917,7 +918,7 @@ resolver_main :: proc(data: rawptr) {
 		addrs, ok := guest_lookup(job)
 		delete(job.host)
 		sync.mutex_lock(&rs.mu)
-		append(&rs.results, Res_Result{gen = job.gen, addrs = addrs, ok = ok})
+		append(&rs.results, Res_Result{gen = job.gen, addrs = addrs, ok = ok, family = job.family})
 		sync.mutex_unlock(&rs.mu)
 		event.wake(rs.loop)
 	}
@@ -961,6 +962,9 @@ guest_take_results :: proc(d: ^Daemon) {
 			logf(.Warn, "cannot resolve the server name, so the addresses from the last lookup will be used")
 		} else if !r.ok {
 			logf(.Warn, "cannot resolve the server name")
+		} else if client.family_mismatch(r.family, r.addrs) {
+			want, other := client.family_names(r.family)
+			logf(.Warn, "the server name has no %s address, so its %s address is used", want, other)
 		}
 		delete(r.addrs)
 		schedule(d)

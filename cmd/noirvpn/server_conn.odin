@@ -6,6 +6,7 @@ package main
 
 import "core:fmt"
 import "core:time"
+import "noir:engine"
 import "noir:platform/event"
 import net "noir:platform/net"
 import "noir:platform/sysnet"
@@ -179,6 +180,7 @@ Conn :: struct {
 	limit_at:   time.Duration,
 	t:          Timer,
 	rekeys:     u64,
+	hs_seen:    ossl.Tls_Summary, // the last handshake that was logged
 	// The control bus: the session id is "s-<sess>".
 	sess:       u64,
 	peer_id:    u32,
@@ -666,6 +668,10 @@ conn_on_event :: proc(d: ^Srv, c: ^Conn, ev: ^session.Event) {
 	case .Key_Installed:
 		c.rekeys += 1
 		logf(.Info, "client %s: new data key %d installed (%s)", conn_label(c), ev.key_id, "started by the client" if ev.by_peer else "started by us")
+		if h := session.session_handshake(&c.s); h.ok && !engine.handshake_same(h, &c.hs_seen) {
+			logf(.Info, "client %s: control channel after the renegotiation: %s", conn_label(c), engine.handshake_line(h, "client"))
+			c.hs_seen = h^
+		}
 		srv_ev_rekey(d, c, ev.key_id, ev.by_peer)
 	case .Float_Candidate:
 		conn_float(d, c, session.event_addr(ev))
@@ -759,6 +765,10 @@ conn_on_up :: proc(d: ^Srv, c: ^Conn) {
 		conn_label(c), conn_proto(c), d.listeners[c.lidx].text, addrs,
 		push.cipher_name(c.cipher), session.session_peer_id(&c.s), c.data_format, int(d.srv.reg.peers.count),
 	) // fmt: skip
+	if h := session.session_handshake(&c.s); h.ok {
+		logf(.Notice, "client %s: control channel: %s", conn_label(c), engine.handshake_line(h, "client"))
+		c.hs_seen = h^
+	}
 	srv_ev_connect(d, c)
 }
 

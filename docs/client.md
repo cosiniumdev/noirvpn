@@ -180,6 +180,18 @@ When both ends list both hybrid groups, the first group of the client is used an
 
 `tls-groups` wins over `pq-mode`. `pq-mode` also sets the groups of the outer TLS of a `tls-client` remote.
 
+`pq-mode` only sets what the client offers. To see what a connection actually uses, look at the line that the client logs when the tunnel comes up:
+
+```
+control channel: TLSv1.3, TLS_AES_256_GCM_SHA384, key exchange X25519MLKEM768 (post-quantum), server key ML-DSA-65 (post-quantum)
+```
+
+With `prefer`, a server that takes only a classical group gives a warning. After a renegotiation the client logs the line again if anything changed. The desktop app shows the same in the Security card of the connection view, and the management bus has it as the `handshake` object (see [management.md](management.md)).
+
+A noirvpn server logs the same line for each client when it connects, with the key type of the client certificate in place of the server key. `noirvpnctl peers` shows whether each session uses a post-quantum key exchange in its `PQ` column.
+
+The key exchange and the server key protect against different things. A post-quantum key exchange keeps recorded traffic safe from a future quantum computer, and that is what `pq-mode` controls. The server key protects the login itself: only an ML-DSA key resists a quantum attacker who tries to act as the server. A `peer-fingerprint` pins the server certificate, whatever its key type is.
+
 ## Blocking IPv6 (`block-ipv6`)
 
 `block-ipv6` drops every IPv6 packet at the tunnel, in both directions. IPv4 is not touched. The server can push it. `route-nopull` does not stop it.
@@ -324,6 +336,8 @@ UDP GRO also needs GRO on the network device. A VMware guest with the `vmxnet3` 
 | UDP | `udp`, `udp4`, `udp6` |
 | TCP | `tcp-client`, `tcp4-client`, `tcp6-client` |
 | TLS | `tls-client`, `tls4-client`, `tls6-client`: TCP inside an outer TLS stream, for noirvpn servers only. |
+
+The 4 or 6 in a protocol name asks for IPv4 or IPv6. When it can't work, the client ignores it and logs a warning: a `remote` given as an IP address always connects to that address, and a server name with no address of the requested version uses its addresses of the other version. Stock OpenVPN fails the lookup in both cases.
 
 The `tls` transport has its own options for the server name, a strict check, WebSocket and the ClientHello profile. See [tls-transport.md](tls-transport.md).
 

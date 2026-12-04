@@ -522,6 +522,10 @@ srv_drive_tls :: proc(s: ^Session, now: Time) -> (changed: bool) {
 	if hs != .Done {
 		return false
 	}
+	if !ks.summary_done {
+		s.handshake = ossl.tls_summary(&ks.tls)
+		ks.summary_done = true
+	}
 	if pump_app(s, now) {
 		changed = true
 	}
@@ -1151,6 +1155,13 @@ session_server_peer_key :: proc "contextless" (s: ^Session) -> (key: ossl.Peer_K
 // The key of the peer's leaf certificate in the first TLS handshake: the
 // server's for a client session (valid once that handshake is done), the
 // client's for a server session (valid after `Auth_Request`).
+// What the last finished TLS handshake agreed: version, cipher suite, key
+// exchange group, and the key type of the peer's certificate. `ok` is false
+// before the first handshake is done.
+session_handshake :: proc "contextless" (s: ^Session) -> ^ossl.Tls_Summary {
+	return &s.handshake
+}
+
 session_peer_key :: proc "contextless" (s: ^Session) -> (key: ossl.Peer_Key, ok: bool) {
 	if s.role == .Server {
 		return s.srv.peer_key, s.srv.have_peer_key

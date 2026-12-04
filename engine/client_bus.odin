@@ -112,6 +112,7 @@ client_write_tunnel_settings :: proc(w: ^bus.Writer, d: ^Daemon, po: ^push.Pushe
 	bus.kv_u64(w, "peer_id", u64(session.session_peer_id(&d.s)))
 	bus.kv_str(w, "cipher", push.cipher_name(session.session_cipher(&d.s)))
 	bus.kv_str(w, "data_format", session.session_data_format_name(&d.s))
+	client_write_handshake(w, d)
 	bus.kv_obj(w, "ifconfig")
 	if ic, ok := po.ifconfig.?; ok {
 		bus.kv_str(w, "addr4", ip4_str(ic.a))

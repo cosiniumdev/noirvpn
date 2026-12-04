@@ -22,13 +22,19 @@ resolve_action_literals :: proc(t: ^testing.T) {
 	defer delete(b)
 	testing.expect_value(t, b[0], cnet.Address(cnet.IP6_Address{0x2001, 0xdb8, 0, 0, 0, 0, 0, 1}))
 
-	// The family filter applies to literals too.
-	_, v6ok := resolve_action(Action{host = "192.0.2.1", family = .V6})
-	testing.expect(t, !v6ok)
-	_, v4ok := resolve_action(Action{host = "2001:db8::1", family = .V4})
-	testing.expect(t, !v4ok)
+	// A literal of the other family is returned, and family_mismatch tells.
+	v6, v6ok := resolve_action(Action{host = "192.0.2.1", family = .V6})
+	testing.expect(t, v6ok)
+	testing.expect(t, family_mismatch(.V6, v6))
+	delete(v6)
+	v4, v4ok := resolve_action(Action{host = "2001:db8::1", family = .V4})
+	testing.expect(t, v4ok)
+	testing.expect(t, family_mismatch(.V4, v4))
+	delete(v4)
 	c, cok := resolve_action(Action{host = "2001:db8::1", family = .V6})
 	testing.expect(t, cok)
+	testing.expect(t, !family_mismatch(.V6, c))
+	testing.expect(t, !family_mismatch(.Any, c))
 	delete(c)
 
 	// Not a name and not an address.

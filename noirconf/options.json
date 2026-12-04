@@ -434,7 +434,7 @@
      "pushable": false,
      "repeat": false,
      "path": false,
-     "note": "every proto tls-server listener also accepts raw tcp-client connections on the same port (identified by the first 3 bytes)"
+     "note": "every proto tls-server listener also accepts raw OpenVPN tcp-client connections on the same port (identified by the first 3 bytes)"
     },
     {
      "name": "tls-transport-cert",

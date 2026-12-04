@@ -1448,6 +1448,71 @@ tls_version_name :: proc(s: ^Tls_Session) -> string {
 	return string(SSL_get_version(s.ssl))
 }
 
+// A short name copied from the library: a version, a cipher suite or a group.
+Tls_Name :: struct {
+	buf: [48]u8,
+	len: u8,
+}
+
+tls_name_text :: proc "contextless" (n: ^Tls_Name) -> string {
+	return string(n.buf[:n.len])
+}
+
+@(private = "file")
+tls_name_set :: proc "contextless" (n: ^Tls_Name, s: string) {
+	n.len = u8(copy(n.buf[:], s))
+}
+
+// What a finished handshake agreed. The names are copies, so the summary
+// outlives the session.
+Tls_Summary :: struct {
+	ok:       bool, // false before the first handshake
+	version:  Tls_Name, // "TLSv1.3"
+	cipher:   Tls_Name, // "TLS_AES_256_GCM_SHA384"
+	group:    Tls_Name, // key exchange: "X25519MLKEM768", "x25519", "secp256r1"
+	peer_key: Pub_Key_Type, // the key of the peer's certificate; .Other when it sent none
+}
+
+// The summary of an established session; `ok` is false before that.
+tls_summary :: proc(s: ^Tls_Session) -> (sum: Tls_Summary) {
+	if s.state != .Established {
+		return
+	}
+	tls_name_set(&sum.version, tls_version_name(s))
+	tls_name_set(&sum.cipher, tls_cipher_name(s))
+	tls_name_set(&sum.group, tls_negotiated_group_name(s))
+	if key, ok := tls_peer_key(s); ok {
+		sum.peer_key = key.key_type
+	}
+	sum.ok = true
+	return
+}
+
+// A key exchange group with ML-KEM (FIPS 203), alone or in a hybrid such as
+// X25519MLKEM768: post-quantum. Draft Kyber groups count too.
+tls_group_is_pq :: proc "contextless" (name: string) -> bool {
+	has :: proc "contextless" (s, part: string) -> bool {
+		for i := 0; i + len(part) <= len(s); i += 1 {
+			j := 0
+			for j < len(part) {
+				c := s[i + j]
+				if c >= 'A' && c <= 'Z' {
+					c += 'a' - 'A'
+				}
+				if c != part[j] {
+					break
+				}
+				j += 1
+			}
+			if j == len(part) {
+				return true
+			}
+		}
+		return false
+	}
+	return has(name, "mlkem") || has(name, "kyber")
+}
+
 // --- helper for tests and tools ---
 
 // Moves everything `from` wants to send into `to`. Returns the byte count.

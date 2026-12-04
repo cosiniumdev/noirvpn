@@ -297,8 +297,9 @@ policy_next :: proc(p: ^Policy, now: time.Duration) -> Action {
 }
 
 // The result of a `.Resolve` action.
-//   addrs - the addresses in the order to try. Addresses of the wrong family
-//           for the remote (`udp4`, `tcp6`, ...) are dropped.
+//   addrs - the addresses in the order to try. Addresses of the other family
+//           than the remote's (`udp4`, `tcp6`, ...) are dropped, unless no
+//           address is of the remote's family.
 //   ok    - false, or an empty `addrs`, is a failed look-up.
 //   kept  - true if the look-up failed and the policy goes on with the
 //           addresses of the last look-up that worked.
@@ -314,6 +315,9 @@ policy_resolved :: proc(p: ^Policy, addrs: []cnet.Address, ok: bool, now: time.D
 			if family_allowed(conn.family, a) {
 				append(&p.addrs, a)
 			}
+		}
+		if len(p.addrs) == 0 {
+			append(&p.addrs, ..addrs)
 		}
 	}
 	st := &p.state[e]

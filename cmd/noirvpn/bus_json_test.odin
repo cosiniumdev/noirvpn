@@ -13,6 +13,7 @@ import "core:time"
 import "noir:bus"
 import "noir:client"
 import "noir:proto/config"
+import "noir:proto/ossl"
 import "noir:server"
 
 // Parses the text of a writer into a JSON object (temp allocator).
@@ -88,10 +89,18 @@ test_peer_object_has_every_key :: proc(t: ^testing.T) {
 		packets_out  = 4,
 		proofs       = {.Chain, .Password},
 	}
+	name :: proc(n: ^ossl.Tls_Name, s: string) {
+		n.len = u8(copy(n.buf[:], s))
+	}
+	v.handshake.ok = true
+	name(&v.handshake.version, "TLSv1.3")
+	name(&v.handshake.cipher, "TLS_AES_256_GCM_SHA384")
+	name(&v.handshake.group, "x25519")
+	v.handshake.peer_key = .Mldsa44
 	write_peer(&w, &v)
 	o := parse_obj(t, &w)
 	testing.expect(t, strings.contains(string(bus.writer_bytes(&w)), `"proofs":["chain","password"]`))
-	testing.expect_value(t, len(o), 19)
+	testing.expect_value(t, len(o), 20)
 	testing.expect_value(t, str_of(o, "backend"), "service")
 	testing.expect_value(t, str_of(o, "session"), "s-7")
 	testing.expect_value(t, str_of(o, "data_format"), "epoch")
@@ -105,6 +114,13 @@ test_peer_object_has_every_key :: proc(t: ^testing.T) {
 	testing.expect_value(t, int_of(o, "peer_id"), i64(3))
 	testing.expect_value(t, int_of(o, "bytes_in"), i64(11))
 	testing.expect_value(t, int_of(o, "packets_out"), i64(4))
+	hs := o["handshake"].(json.Object)
+	testing.expect_value(t, str_of(hs, "tls"), "TLSv1.3")
+	testing.expect_value(t, str_of(hs, "group"), "x25519")
+	testing.expect_value(t, bool(hs["group_pq"].(json.Boolean)), false)
+	testing.expect_value(t, str_of(hs, "client_key"), "ML-DSA-44")
+	testing.expect_value(t, bool(hs["client_key_pq"].(json.Boolean)), true)
+	testing.expect_value(t, len(hs), 6)
 
 	// A session that is not up yet: the unknown parts are null, not missing.
 	bus.writer_reset(&w)
@@ -116,9 +132,9 @@ test_peer_object_has_every_key :: proc(t: ^testing.T) {
 	}
 	write_peer(&w, &v2)
 	o2 := parse_obj(t, &w)
-	testing.expect_value(t, len(o2), 19)
+	testing.expect_value(t, len(o2), 20)
 	testing.expect_value(t, str_of(o2, "backend"), "daemon") // the default
-	for k in ([]string{"peer_id", "name", "identity_source", "pin", "vpn4", "vpn6", "cipher", "data_format", "connected_at"}) {
+	for k in ([]string{"peer_id", "name", "identity_source", "pin", "vpn4", "vpn6", "cipher", "data_format", "handshake", "connected_at"}) {
 		testing.expectf(t, has_null(o2, k), "%s should be null", k)
 	}
 }

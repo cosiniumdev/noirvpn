@@ -22,6 +22,10 @@
 #                  cmd/noirvpn without a suffix such as -dev
 #   MSI_INSTANCE   the service instance (default desktop), for tests on a
 #                  computer that has the service noirvpn-desktop already
+#   MSI_ICON       the icon of the entry in Installed apps (default
+#                  desktop/res/noirvpn.ico); use the icon of the program
+#   MSI_EXTRA_LICENSES  names of more files in licenses\ of the tree (build/dist.sh
+#                  NOIR_EXTRA_LICENSES), split at spaces
 set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
@@ -106,6 +110,19 @@ files=(
 	noirvpnctl.exe
 	wintun.dll
 )
+read -r -a extra_licenses <<<"${MSI_EXTRA_LICENSES:-}"
+for n in ${extra_licenses[@]+"${extra_licenses[@]}"}; do
+	if [[ ! $n =~ ^[A-Za-z0-9._-]+$ ]]; then
+		echo "msi.sh: MSI_EXTRA_LICENSES: '$n' is not a plain file name" >&2
+		exit 1
+	fi
+	files+=("licenses/$n")
+done
+icon=${MSI_ICON:-$repo/desktop/res/noirvpn.ico}
+if [[ ! -f $icon ]]; then
+	echo "msi.sh: the icon $icon does not exist" >&2
+	exit 1
+fi
 if [[ ! -d $dist ]]; then
 	echo "msi.sh: $dist does not exist; run WINTUN_DLL=... build/dist.sh first" >&2
 	exit 1
@@ -129,15 +146,38 @@ if ! grep -q '^client-service$' "$work/$instance.conf"; then
 	exit 1
 fi
 
+# The extra licence texts: a fragment that the main source includes only when
+# ExtraLicenses is defined.
+sources=("$(cygpath -w "$repo/build/msi/noirvpn.wxs")")
+extra_def=()
+if [[ ${#extra_licenses[@]} -gt 0 ]]; then
+	{
+		echo '<?xml version="1.0" encoding="utf-8"?>'
+		echo '<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">'
+		echo '  <Fragment>'
+		echo '    <ComponentGroup Id="ExtraLicenses" Directory="LicensesFolder">'
+		i=0
+		for n in "${extra_licenses[@]}"; do
+			i=$((i + 1))
+			echo "      <File Id=\"lic_extra_$i\" Source=\"\$(var.Dist)\\licenses\\$n\" />"
+		done
+		echo '    </ComponentGroup>'
+		echo '  </Fragment>'
+		echo '</Wix>'
+	} >"$work/extra.wxs"
+	sources+=("$(cygpath -w "$work/extra.wxs")")
+	extra_def=(-d ExtraLicenses=1)
+fi
+
 msi=$repo/dist/noirvpn-$version-windows-amd64.msi
 echo "== wix $have: $(basename "$msi") (version $version, service noirvpn-$instance)"
 "$wix" build -arch x64 \
 	-d Version="$version" -d Instance="$instance" \
 	-d Dist="$(cygpath -w "$dist")" -d Data="$(cygpath -w "$work")" \
-	-d Res="$(cygpath -w "$repo/desktop/res")" \
+	-d Icon="$(cygpath -w "$icon")" ${extra_def[@]+"${extra_def[@]}"} \
 	-intermediatefolder "$(cygpath -w "$work/obj")" -pdb "$(cygpath -w "$work/noirvpn.wixpdb")" \
 	-ext WixToolset.Util.wixext/$WIX_VERSION \
-	-o "$(cygpath -w "$msi")" "$(cygpath -w "$repo/build/msi/noirvpn.wxs")"
+	-o "$(cygpath -w "$msi")" "${sources[@]}"
 # Windows Installer checks (ICE). ICE43 and ICE57 ask for a per-user key path
 # for the Start menu shortcut; this package is per-machine only. ICE61:
 # AllowSameVersionUpgrades, so two builds of one version do not install side by side.

@@ -164,9 +164,9 @@ client.auth_needed  -
 // ---- the peers table ----
 
 PEERS_JSON :: `{"count":3,"peers":[
-{"session":"s-1","peer_id":0,"name":"alice","pin":"sha256:aa","state":"active","real_addr":"203.0.113.5:51000","proto":"udp","vpn4":"10.8.0.2","vpn6":null,"cipher":"AES-256-GCM","connected_at":"2026-11-09T12:34:56.789Z","bytes_in":1536,"bytes_out":12582912,"packets_in":9,"packets_out":10},
-{"session":"s-2","peer_id":null,"name":null,"pin":null,"state":"handshake","real_addr":"[2001:db8::1]:51000","proto":"tcp","vpn4":null,"vpn6":null,"cipher":null,"connected_at":null,"bytes_in":0,"bytes_out":999,"packets_in":0,"packets_out":0},
-{"session":"s-3","name":"b\u001b[0mob","state":"active","real_addr":"198.51.100.1:1","proto":"udp","bytes_in":3221225472,"bytes_out":1099511627776}]}`
+{"session":"s-1","peer_id":0,"name":"alice","pin":"sha256:aa","state":"active","real_addr":"203.0.113.5:51000","proto":"udp","vpn4":"10.8.0.2","vpn6":null,"cipher":"AES-256-GCM","handshake":{"tls":"TLSv1.3","group":"X25519MLKEM768","group_pq":true},"connected_at":"2026-11-09T12:34:56.789Z","bytes_in":1536,"bytes_out":12582912,"packets_in":9,"packets_out":10},
+{"session":"s-2","peer_id":null,"name":null,"pin":null,"state":"handshake","real_addr":"[2001:db8::1]:51000","proto":"tcp","vpn4":null,"vpn6":null,"cipher":null,"handshake":null,"connected_at":null,"bytes_in":0,"bytes_out":999,"packets_in":0,"packets_out":0},
+{"session":"s-3","name":"b\u001b[0mob","state":"active","real_addr":"198.51.100.1:1","proto":"udp","handshake":{"group":"x25519","group_pq":false},"bytes_in":3221225472,"bytes_out":1099511627776}]}`
 
 @(test)
 peers_table :: proc(t: ^testing.T) {
@@ -176,20 +176,21 @@ peers_table :: proc(t: ^testing.T) {
 	format_peers_table(&b, list.items)
 	lines := strings.split_lines(strings.to_string(b), context.temp_allocator)
 	testing.expect_value(t, len(lines), 5) // header, 3 peers, empty after the last newline
-	want_head := "SESSION  NAME          STATE      PROTO  REAL_ADDR            VPN4      VPN6  CONNECTED                 IN    OUT"
+	want_head := "SESSION  NAME          STATE      PROTO  PQ   REAL_ADDR            VPN4      VPN6  CONNECTED                 IN    OUT"
 	testing.expect_value(t, lines[0], want_head)
 	testing.expect_value(
 		t,
 		lines[1],
-		"s-1      alice         active     udp    203.0.113.5:51000    10.8.0.2  -     2026-11-09T12:34:56.789Z  1.5K  12.0M",
+		"s-1      alice         active     udp    yes  203.0.113.5:51000    10.8.0.2  -     2026-11-09T12:34:56.789Z  1.5K  12.0M",
 	)
 	testing.expect_value(
 		t,
 		lines[2],
-		"s-2      -             handshake  tcp    [2001:db8::1]:51000  -         -     -                         0B    999B",
+		"s-2      -             handshake  tcp    -    [2001:db8::1]:51000  -         -     -                         0B    999B",
 	)
 	// The name of s-3 has an escape sequence; it is shown inert.
 	testing.expect(t, strings.contains(lines[3], `b\u001b[0mob`))
+	testing.expect(t, strings.contains(lines[3], " udp    no   198.51.100.1:1 "))
 	testing.expect(t, strings.contains(lines[3], "3.0G"))
 	testing.expect(t, strings.contains(lines[3], "1.0T"))
 	testing.expect(t, !strings.contains(strings.to_string(b), "\x1b"))

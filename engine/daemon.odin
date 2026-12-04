@@ -220,6 +220,7 @@ Daemon :: struct {
 	pending:      Pending,
 	used_token:   bool,
 	rekey_count:  u64,
+	hs_seen:      ossl.Tls_Summary, // the last handshake that was logged (handshake.odin)
 	filter_ignored: int,
 
 	// The tunnel and what we changed in the system.
@@ -547,6 +548,9 @@ schedule :: proc(d: ^Daemon) {
 				logf(.Warn, "cannot resolve %s, so the addresses from the last lookup will be used", a.host)
 			} else if !ok {
 				logf(.Warn, "cannot resolve %s", a.host)
+			} else if client.family_mismatch(a.family, addrs) {
+				want, other := client.family_names(a.family)
+				logf(.Warn, "%s has no %s address, so its %s address is used", a.host, want, other)
 			}
 			delete(addrs)
 		case .Connect:
@@ -1027,6 +1031,7 @@ on_event :: proc(d: ^Daemon, ev: ^session.Event) {
 	case .Key_Installed:
 		d.rekey_count += 1
 		logf(.Info, "new data key %d installed (%s)", ev.key_id, "started by the server" if ev.by_peer else "started by us")
+		handshake_log_rekey(d)
 		flush_tx(d)
 	case .Rekey_Started:
 		logf(.Debug, "renegotiation started: key id %d (%s)", ev.key_id, "by the server" if ev.by_peer else "by us")
@@ -1237,6 +1242,7 @@ handle_up_finish :: proc(d: ^Daemon, po: ^push.Pushed_Options) {
 		session.session_peer_id(&d.s),
 		session.session_data_format_name(&d.s),
 	) // fmt: skip
+	handshake_log_up(d)
 	logf(.Info, "TCP MSS clamp: %s", client_mss_line(d))
 	if text := client_mtu_fit_warning(d, po); text != "" {
 		logf(.Warn, "%s", text)

@@ -46,6 +46,13 @@
 #               wintun zip (WINTUN_DLL is bin/amd64/wintun.dll in it), else
 #               packaging/licenses/wintun-LICENSE.txt
 #   NOIR_CRYPTO=awslc  with --static: musl.sh links AWS-LC; its licence is added
+#   NOIR_DAEMON_FLAGS  extra odin build flags for noirvpn only, split at spaces
+#   NOIR_ICONS  Linux: the folder with <N>x<N>/noirvpn.png (default
+#               packaging/linux/icons)
+#   NOIR_DESKTOP_RC  Windows: the resource script of the desktop program icon
+#               (desktop/build.sh)
+#   NOIR_EXTRA_LICENSES  licence files to add to the licence folder, split at
+#               spaces
 set -euo pipefail
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
@@ -75,6 +82,16 @@ odin=${ODIN:-odin}
 export ODIN=$odin
 # The CPU level of the build: x86-64-v3 on amd64 (see build/microarch.sh).
 archflags=$("$repo/build/microarch.sh")
+# ${a[@]+"${a[@]}"} below keeps an empty array valid under set -u in bash 3.2
+# (macOS).
+read -r -a daemon_flags <<<"${NOIR_DAEMON_FLAGS:-}"
+read -r -a extra_licenses <<<"${NOIR_EXTRA_LICENSES:-}"
+for f in ${extra_licenses[@]+"${extra_licenses[@]}"}; do
+	if [[ ! -f $f ]]; then
+		echo "dist.sh: NOIR_EXTRA_LICENSES: $f is not a file" >&2
+		exit 1
+	fi
+done
 
 case "$(uname -s)" in
 Linux) os=linux ;;
@@ -118,20 +135,24 @@ if [[ $os == darwin ]]; then
 	mkdir -p "$out/bin"
 	for name in noirvpn noirvpnctl; do
 		echo "== $name"
+		extra=()
+		[[ $name == noirvpn ]] && extra=(${daemon_flags[@]+"${daemon_flags[@]}"})
 		"$odin" build "$repo/cmd/$name" -collection:noir="$repo" -vet -strict-style -o:speed $archflags \
-			-extra-linker-flags:"-L$brew_lib" -out:"$out/bin/$name"
+			-extra-linker-flags:"-L$brew_lib" ${extra[@]+"${extra[@]}"} -out:"$out/bin/$name"
 	done
 	echo "== noirvpn-hook: skipped, not on macOS"
 elif [[ $os == linux ]]; then
 	mkdir -p "$out/bin"
 	for name in "${cli[@]}"; do
 		echo "== $name"
+		extra=()
+		[[ $name == noirvpn ]] && extra=(${daemon_flags[@]+"${daemon_flags[@]}"})
 		if $static; then
-			"$repo/build/musl.sh" "cmd/$name" "$name" -vet -strict-style
+			"$repo/build/musl.sh" "cmd/$name" "$name" -vet -strict-style ${extra[@]+"${extra[@]}"}
 			cp "$repo/out/musl/$name" "$out/bin/$name"
 		else
 			"$odin" build "$repo/cmd/$name" -collection:noir="$repo" -vet -strict-style -o:speed $archflags \
-				-out:"$out/bin/$name"
+				${extra[@]+"${extra[@]}"} -out:"$out/bin/$name"
 		fi
 	done
 else
@@ -139,8 +160,10 @@ else
 	"$repo/build/windows-openssl.sh" "$lib"
 	for name in noirvpn noirvpnctl; do
 		echo "== $name"
+		extra=()
+		[[ $name == noirvpn ]] && extra=(${daemon_flags[@]+"${daemon_flags[@]}"})
 		"$odin" build "$repo/cmd/$name" -collection:noir="$repo" -vet -strict-style -o:speed $archflags \
-			-extra-linker-flags:"/LIBPATH:$(cygpath -w "$lib")" -out:"$out/$name.exe"
+			-extra-linker-flags:"/LIBPATH:$(cygpath -w "$lib")" ${extra[@]+"${extra[@]}"} -out:"$out/$name.exe"
 	done
 	echo "== noirvpn-hook: skipped, not on Windows"
 	cp "$lib"/libcrypto-3-x64.dll "$lib"/libssl-3-x64.dll "$out/"
@@ -182,7 +205,7 @@ else
 	# The desktop entry and the icons.
 	mkdir -p "$out/share/applications"
 	cp "$repo/packaging/linux/noirvpn.desktop" "$out/share/applications/"
-	for d in "$repo"/packaging/linux/icons/*x*; do
+	for d in "${NOIR_ICONS:-$repo/packaging/linux/icons}"/*x*; do
 		mkdir -p "$out/share/icons/hicolor/$(basename "$d")/apps"
 		cp "$d/noirvpn.png" "$out/share/icons/hicolor/$(basename "$d")/apps/"
 	done
@@ -227,6 +250,9 @@ fi
 # The fonts are inside noirvpn-desktop.
 cp "$repo/desktop/ui/fonts/GOOGLESANSFLEX-OFL.txt" "$lic/GoogleSansFlex-OFL.txt"
 cp "$repo/desktop/ui/fonts/DEJAVU-LICENSE.txt" "$lic/DejaVu-LICENSE.txt"
+for f in ${extra_licenses[@]+"${extra_licenses[@]}"}; do
+	cp "$f" "$lic/"
+done
 
 # MANIFEST: what was built, and the hash of each file.
 manifest=$out/MANIFEST

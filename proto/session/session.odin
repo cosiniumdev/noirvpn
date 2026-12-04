@@ -418,6 +418,8 @@ Key_State :: struct {
 	tls_ok:        bool,
 	// The peer started this renegotiation.
 	by_peer:       bool,
+	// Server: `Session.handshake` holds the summary of this key state's handshake.
+	summary_done:  bool,
 	// The server asked us to put the wrapped client key on message id 1.
 	resend_wkc:    bool,
 	wkc_sent:      bool,
@@ -546,6 +548,9 @@ Session :: struct {
 	// handshake is done (`session_peer_key`).
 	peer_key:        ossl.Peer_Key,
 	peer_key_ok:     bool,
+	// What the last finished TLS handshake agreed (`session_handshake`). Each
+	// renegotiation is a new handshake.
+	handshake:       ossl.Tls_Summary,
 
 	// Login.
 	user:            [CREDENTIAL_MAX + 1]u8,

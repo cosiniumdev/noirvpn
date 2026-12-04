@@ -42,6 +42,33 @@ Pub_Key_Type :: enum u8 {
 	Mldsa87, // ML-DSA-87
 }
 
+// The name of a key type for people: "Ed25519", "ECDSA P-256", "ML-DSA-65", ...
+pub_key_type_name :: proc "contextless" (t: Pub_Key_Type) -> string {
+	switch t {
+	case .Ed25519:
+		return "Ed25519"
+	case .P256:
+		return "ECDSA P-256"
+	case .Ec:
+		return "ECDSA"
+	case .Rsa:
+		return "RSA"
+	case .Mldsa44:
+		return "ML-DSA-44"
+	case .Mldsa65:
+		return "ML-DSA-65"
+	case .Mldsa87:
+		return "ML-DSA-87"
+	case .Other:
+	}
+	return "other"
+}
+
+// An ML-DSA key: its signatures are post-quantum (FIPS 204).
+pub_key_type_is_pq :: proc "contextless" (t: Pub_Key_Type) -> bool {
+	return t == .Mldsa44 || t == .Mldsa65 || t == .Mldsa87
+}
+
 // What `cert_read` tells about a certificate. The strings are allocated; free
 // them with `cert_info_destroy`.
 Cert_Info :: struct {

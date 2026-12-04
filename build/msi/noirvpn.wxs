@@ -12,6 +12,9 @@
                config %ProgramData%\noirvpn\NAME.conf
     Dist       the folder dist\windows-amd64
     Data       the folder with the default config NAME.conf
+    Icon       the .ico file of the entry in Installed apps
+    ExtraLicenses  defined when build/msi.sh adds the fragment with the group
+               ExtraLicenses (more texts in licenses\)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
@@ -42,7 +45,7 @@
     <Property Id="ARPNOMODIFY" Value="1" />
 
     <!-- The icon of the entry in Installed apps; the program has the same one. -->
-    <Icon Id="noirvpn.ico" SourceFile="$(var.Res)\noirvpn.ico" />
+    <Icon Id="noirvpn.ico" SourceFile="$(var.Icon)" />
     <Property Id="ARPPRODUCTICON" Value="noirvpn.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -58,6 +61,9 @@
     <Feature Id="Main" Title="noirvpn" AllowAbsent="no">
       <ComponentGroupRef Id="Programs" />
       <ComponentGroupRef Id="Licenses" />
+      <?ifdef ExtraLicenses?>
+      <ComponentGroupRef Id="ExtraLicenses" />
+      <?endif?>
       <ComponentGroupRef Id="Data" />
     </Feature>
   </Package>

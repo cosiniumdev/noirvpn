@@ -10,6 +10,7 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 import "noir:bus"
+import "noir:engine"
 import "noir:platform/event"
 import net "noir:platform/net"
 import "noir:proto/ossl"
@@ -58,6 +59,7 @@ srv_view :: proc(d: ^Srv, c: ^Conn) -> Peer_View {
 		v.data_format = c.data_format
 		v.connected_at = c.up_wall
 	}
+	v.handshake = session.session_handshake(&c.s)^
 	v.bytes_in, v.bytes_out = c.in_bytes, c.out_bytes
 	v.packets_in, v.packets_out = c.in_pkts, c.out_pkts
 	v.proofs = c.proofs
@@ -74,6 +76,7 @@ srv_write_login :: proc(w: ^bus.Writer, c: ^Conn) {
 	write_who(w, name, c.named, c.pin, c.has_pin)
 	bus.kv_str(w, "real_addr", endpoint_text(c.ep))
 	bus.kv_str(w, "proto", conn_proto(c))
+	engine.write_handshake(w, session.session_handshake(&c.s), "client_key")
 }
 
 // TLS finished and the identity is known, before the accept decision.

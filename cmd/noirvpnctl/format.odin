@@ -122,25 +122,34 @@ format_status :: proc(b: ^strings.Builder, result: View) {
 // ---- peers ----
 
 @(private = "file")
+Column_Kind :: enum u8 {
+	Text,
+	// A byte count as 1.5K, 3.2M, ...
+	Bytes,
+	// `group_pq` of the `handshake` object as yes or no.
+	Pq,
+}
+
+@(private = "file")
 Column :: struct {
 	header: string,
 	key:    string,
-	// Show a byte count as 1.5K, 3.2M, ...
-	bytes:  bool,
+	kind:   Column_Kind,
 }
 
 @(rodata, private = "file")
 PEER_COLUMNS := [?]Column {
-	{"SESSION", "session", false},
-	{"NAME", "name", false},
-	{"STATE", "state", false},
-	{"PROTO", "proto", false},
-	{"REAL_ADDR", "real_addr", false},
-	{"VPN4", "vpn4", false},
-	{"VPN6", "vpn6", false},
-	{"CONNECTED", "connected_at", false},
-	{"IN", "bytes_in", true},
-	{"OUT", "bytes_out", true},
+	{"SESSION", "session", .Text},
+	{"NAME", "name", .Text},
+	{"STATE", "state", .Text},
+	{"PROTO", "proto", .Text},
+	{"PQ", "handshake", .Pq},
+	{"REAL_ADDR", "real_addr", .Text},
+	{"VPN4", "vpn4", .Text},
+	{"VPN6", "vpn6", .Text},
+	{"CONNECTED", "connected_at", .Text},
+	{"IN", "bytes_in", .Bytes},
+	{"OUT", "bytes_out", .Bytes},
 }
 
 // A byte count with a unit: 512B, 1.5K, 12.0M. Anything that is not a plain
@@ -177,10 +186,18 @@ format_peers_table :: proc(b: ^strings.Builder, peers: []View) {
 		cells[row] = make([]string, cols, context.temp_allocator)
 		for col, c in PEER_COLUMNS {
 			text := "-"
-			if v, found := view_get(p, col.key); found && view_is_scalar(v) {
+			v, found := view_get(p, col.key)
+			if found && col.kind == .Pq {
+				v, found = view_get(v, "group_pq")
+			}
+			if found && view_is_scalar(v) {
 				text = scalar_text(v)
-				if col.bytes {
+				switch col.kind {
+				case .Text:
+				case .Bytes:
 					text = human_bytes(text)
+				case .Pq:
+					text = "yes" if text == "true" else "no" if text == "false" else "-"
 				}
 			}
 			cells[row][c] = text

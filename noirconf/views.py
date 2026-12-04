@@ -176,18 +176,27 @@ def widgets_html(server, d):
 
 # Peers
 
+def kex_html(hs):
+    """The key exchange of a session: a tag, with the group name as its title."""
+    if not isinstance(hs, dict) or not hs.get("group"):
+        return "-"
+    pq = hs.get("group_pq") is True
+    return '<span class="tag %s" title="%s">%s</span>' % (
+        "tag-ok" if pq else "tag-off", esc(hs.get("group")), "Post-quantum" if pq else "Classical")
+
+
 def peers_html(server, peers, error=""):
     rows = []
     for p in peers:
         rows.append(
-            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
             "<td class=\"num\">%s / %s</td><td>"
             "<button class=\"btn btn-sm btn-danger\" hx-post=\"/s/%s/kick\" "
             "hx-vals='%s' hx-target=\"#peers\" hx-swap=\"outerHTML\" "
             "hx-confirm=\"Disconnect this client?\">Kick</button></td></tr>" % (
                 esc(p.get("name") or "-"), esc(p.get("real_addr")), esc(p.get("proto")),
                 esc(" ".join(x for x in (p.get("vpn4"), p.get("vpn6")) if x) or "-"),
-                esc(p.get("state")), esc(p.get("connected_at") or "-"),
+                esc(p.get("state")), kex_html(p.get("handshake")), esc(p.get("connected_at") or "-"),
                 esc(human_bytes(p.get("bytes_in"))), esc(human_bytes(p.get("bytes_out"))),
                 esc(server), esc(json.dumps({"session": str(p.get("session", ""))}))))
     if error:
@@ -196,7 +205,7 @@ def peers_html(server, peers, error=""):
         body = '<p class="muted">No clients are connected.</p>'
     else:
         body = ('<table class="table"><thead><tr><th>Name</th><th>Address</th><th>Proto</th>'
-                '<th>Tunnel</th><th>State</th><th>Connected</th><th>In / out</th><th></th></tr></thead>'
+                '<th>Tunnel</th><th>State</th><th>Key exchange</th><th>Connected</th><th>In / out</th><th></th></tr></thead>'
                 '<tbody>%s</tbody></table>' % "".join(rows))
     return ('<div id="peers" hx-get="/s/%s/peers" hx-trigger="every 5s" hx-swap="outerHTML" '
             'hx-target="this" hx-headers=\'{"X-Poll":"1"}\'>%s</div>' % (esc(server), body))

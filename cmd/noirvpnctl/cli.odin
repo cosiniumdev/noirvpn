@@ -10,7 +10,7 @@ import "core:strings"
 import "core:time"
 import "noir:bus"
 
-VERSION :: "noirvpnctl 0.2.1-dev"
+VERSION :: "noirvpnctl 0.2.2-dev"
 
 DEFAULT_TIMEOUT :: 5 * time.Second
 MAX_TIMEOUT :: 3600 * time.Second
@@ -19,7 +19,7 @@ MAX_TIMEOUT :: 3600 * time.Second
 // --limit or --offset (the daemon allows 2000 and defaults to 500).
 PEERS_PAGE :: 500
 
-// The daemon refuses a login value longer than this (auth.supply). // COSINIUM-INTERNAL: bus.md
+// The daemon refuses a login value longer than this (auth.supply).
 SUPPLY_MAX :: 512
 
 // The daemon cuts a kick reason at this many characters, and a deny reason too.

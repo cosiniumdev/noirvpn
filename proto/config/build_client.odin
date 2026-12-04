@@ -3,6 +3,37 @@
 
 package config
 
+import cnet "core:net"
+
+// A remote that is an IP address of the other family than its protocol
+// (`remote 192.0.2.1 1194 udp6`) can never connect. The client uses the
+// address and ignores the 4 or 6 of the protocol, with a warning. Stock
+// OpenVPN fails the look-up.
+@(private)
+literal_family :: proc(b: ^Build, conn: ^Connection, d: ^Directive) {
+	if conn.family == .Any {
+		return
+	}
+	host := conn.host
+	if len(host) >= 2 && host[0] == '[' && host[len(host) - 1] == ']' {
+		host = host[1:len(host) - 1]
+	}
+	addr := cnet.parse_address(host)
+	if addr == nil {
+		return
+	}
+	_, is_v6 := addr.(cnet.IP6_Address)
+	if is_v6 == (conn.family == .V6) {
+		return
+	}
+	want, got := "IPv6", "IPv4"
+	if conn.family == .V4 {
+		want, got = "IPv4", "IPv6"
+	}
+	gwarn(b, d, "remote %s is an %s address, so the %s-only protocol is ignored for it", conn.host, got, want)
+	conn.family = .Any
+}
+
 // Client-only options. Returns false if the option is not one of them.
 @(private)
 handle_client :: proc(b: ^Build, d: ^Directive) -> bool {
@@ -236,7 +267,9 @@ finish_client :: proc(b: ^Build) {
 	g := b.g
 	for e in b.entries {
 		if e.block {
-			append(&list, e.conn)
+			conn := e.conn
+			literal_family(b, &conn, nil)
+			append(&list, conn)
 			continue
 		}
 		r := e.raw
@@ -248,6 +281,7 @@ finish_client :: proc(b: ^Build) {
 		if r.proto_set {
 			conn.proto, conn.tls, conn.family = r.proto, r.tls, r.family
 		}
+		literal_family(b, &conn, r.pos)
 		finish_proxy(b, &conn, &g)
 		append(&list, conn)
 	}

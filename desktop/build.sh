@@ -9,7 +9,7 @@
 # Windows (MSYS2, MinGW or Git Bash): output is noirvpn-desktop.exe. SDL3.dll
 #   and the OpenSSL DLLs go next to it; build/windows-openssl.sh creates the
 #   import libraries in out/windows/lib. Icon: res/noirvpn.rc (res/noirvpn.ico,
-#   from res/noirvpn-icon.png).
+#   from res/noirvpn-icon.png), or the resource script in NOIR_DESKTOP_RC.
 # macOS: nng 1.x is linked statically (build/macos-nng.sh builds it in
 #   out/macos/nng); SDL3 and OpenSSL come from Homebrew (brew install sdl3 openssl).
 # The CPU level is the level of build/microarch.sh (amd64: x86-64-v3).
@@ -35,7 +35,8 @@ fi
 if $windows; then
 	lib="$here/../out/windows/lib"
 	"$here/../build/windows-openssl.sh" "$lib"
-	set -- -extra-linker-flags:"/LIBPATH:$(cygpath -w "$lib")" -resource:"$(cygpath -w "$here/res/noirvpn.rc")" "$@"
+	rc=${NOIR_DESKTOP_RC:-$here/res/noirvpn.rc}
+	set -- -extra-linker-flags:"/LIBPATH:$(cygpath -w "$lib")" -resource:"$(cygpath -w "$rc")" "$@"
 fi
 version=$(sed -n 's/^VERSION_NUMBER :: "\(.*\)"$/\1/p' "$here/../cmd/noirvpn/cli.odin")
 "$odin" build "$here" -collection:noir="$here/.." -vet -strict-style -define:BUILD_DATE="$(date +%Y-%m-%d)" -define:VERSION_NUMBER="$version" $("$here/../build/microarch.sh") -out:"$out" "$@"

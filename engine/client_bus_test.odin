@@ -10,6 +10,7 @@ import "noir:bus"
 import "noir:client"
 import "noir:platform/sysnet"
 import "noir:proto/config"
+import "noir:proto/ossl"
 import "noir:proto/push"
 
 @(private = "file")
@@ -60,4 +61,49 @@ test_tunnel_settings_dns_lists :: proc(t: ^testing.T) {
 	servers, domains = dns_lists_for(t, "dns server 0 address 192.0.2.53\ndhcp-option DOMAIN home.example\n")
 	testing.expect_value(t, servers, "192.0.2.53 10.8.0.1")
 	testing.expect_value(t, domains, "corp.example home.example old.example")
+}
+
+// The `handshake` object and the log line of a finished handshake.
+@(test)
+test_handshake_object :: proc(t: ^testing.T) {
+	d := new(Daemon)
+	defer free(d)
+	object :: proc(t: ^testing.T, d: ^Daemon) -> json.Value {
+		w: bus.Writer
+		bus.writer_init(&w)
+		defer bus.writer_destroy(&w)
+		bus.begin_obj(&w)
+		client_write_handshake(&w, d)
+		bus.end(&w)
+		v, perr := json.parse(transmute([]u8)bus.writer_string(&w), .JSON, true, context.temp_allocator)
+		testing.expect_value(t, perr, json.Error.None)
+		return v.(json.Object)["handshake"]
+	}
+	_, is_null := object(t, d).(json.Null)
+	testing.expect(t, is_null, "null before the handshake")
+
+	name :: proc(n: ^ossl.Tls_Name, s: string) {
+		n.len = u8(copy(n.buf[:], s))
+	}
+	h := &d.s.handshake
+	h.ok = true
+	name(&h.version, "TLSv1.3")
+	name(&h.cipher, "TLS_AES_256_GCM_SHA384")
+	name(&h.group, "X25519MLKEM768")
+	h.peer_key = .Mldsa65
+	o := object(t, d).(json.Object)
+	testing.expect_value(t, string(o["tls"].(json.String)), "TLSv1.3")
+	testing.expect_value(t, string(o["cipher"].(json.String)), "TLS_AES_256_GCM_SHA384")
+	testing.expect_value(t, string(o["group"].(json.String)), "X25519MLKEM768")
+	testing.expect_value(t, bool(o["group_pq"].(json.Boolean)), true)
+	testing.expect_value(t, string(o["server_key"].(json.String)), "ML-DSA-65")
+	testing.expect_value(t, bool(o["server_key_pq"].(json.Boolean)), true)
+	testing.expect_value(t, handshake_line(h, "server"), "TLSv1.3, TLS_AES_256_GCM_SHA384, key exchange X25519MLKEM768 (post-quantum), server key ML-DSA-65 (post-quantum)")
+
+	name(&h.group, "x25519")
+	h.peer_key = .Ed25519
+	o = object(t, d).(json.Object)
+	testing.expect_value(t, bool(o["group_pq"].(json.Boolean)), false)
+	testing.expect_value(t, bool(o["server_key_pq"].(json.Boolean)), false)
+	testing.expect_value(t, handshake_line(h, "server"), "TLSv1.3, TLS_AES_256_GCM_SHA384, key exchange x25519 (classical), server key Ed25519 (classical)")
 }

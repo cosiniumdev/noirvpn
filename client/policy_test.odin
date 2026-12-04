@@ -713,18 +713,17 @@ policy_family_filter :: proc(t: ^testing.T) {
 	policy_outcome(p, .Connect_Failed, 0)
 	testing.expect_value(t, policy_next(p, 1 * SEC).endpoint.address, A2)
 	policy_outcome(p, .Connect_Failed, 1 * SEC)
-	// Next remote is `udp6`: only IPv4 results is a failed look-up.
+	// Next remote is `udp6` and the name has IPv4 addresses only: they are used.
 	a := policy_next(p, 2 * SEC)
 	testing.expect_value(t, a.kind, Action_Kind.Resolve)
 	testing.expect_value(t, a.entry, 1)
 	testing.expect_value(t, a.family, config.Family.V6)
-	policy_resolved(p, {A1}, true, 2 * SEC)
-	testing.expect_value(t, f.p.state[1].fails, 1)
-	w := policy_next(p, 2 * SEC)
-	testing.expect_value(t, w.kind, Action_Kind.Wait)
-	a = policy_next(p, 3 * SEC)
-	testing.expect_value(t, a.kind, Action_Kind.Resolve)
-	testing.expect_value(t, a.entry, 0)
+	testing.expect_value(t, policy_resolved(p, {A1}, true, 2 * SEC), false)
+	testing.expect_value(t, f.p.state[1].fails, 0)
+	a = policy_next(p, 2 * SEC)
+	testing.expect_value(t, a.kind, Action_Kind.Connect)
+	testing.expect_value(t, a.entry, 1)
+	testing.expect_value(t, a.endpoint.address, A1)
 }
 
 @(test)

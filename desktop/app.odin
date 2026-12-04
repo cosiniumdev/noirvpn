@@ -103,6 +103,7 @@ App :: struct {
 	conn:           Conn,
 	graph:          ui.Graph_Data,
 	conn_more:      bool, // the connection view shows the log and the pushed settings
+	log_note:       string, // why Settings could not show the log file, or ""
 
 	// Profile view, and the Create view (view_create.odin).
 	edit:           Edit,

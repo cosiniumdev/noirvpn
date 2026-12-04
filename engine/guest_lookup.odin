@@ -19,7 +19,12 @@ import "noir:client"
 guest_lookup :: proc(job: Res_Job, allocator := context.allocator) -> (addrs: []cnet.Address, ok: bool) {
 	when ODIN_PLATFORM_SUBTARGET == .Android {
 		if job.net != 0 {
-			return lookup_on_network(job.host, job.family, job.net, allocator)
+			addrs, ok = lookup_on_network(job.host, job.family, job.net, allocator)
+			if !ok && job.family != .Any {
+				// As client.resolve_action: the other family when the name has none of this one.
+				addrs, ok = lookup_on_network(job.host, .Any, job.net, allocator)
+			}
+			return
 		}
 	}
 	return client.resolve_action(client.Action{host = job.host, port = job.port, family = job.family}, allocator)
