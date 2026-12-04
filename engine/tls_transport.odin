@@ -267,18 +267,28 @@ outer_rekeys :: proc(d: ^Daemon) -> u64 {
 	return d.olink.rekeys if d.olink_ok else 0
 }
 
-// Compares the outer TLS certificate key with the inner server certificate key,
-// once the inner handshake shows it. The inner session is the trust anchor, so a
-// difference gives a notice.
+// Compares the outer TLS certificate key with the inner server certificate key
+// and the `tls-transport-pin` keys, once the inner handshake shows it. The inner
+// session is the trust anchor, so a difference gives a notice.
 outer_check :: proc(d: ^Daemon) {
 	inner, ok := session.session_peer_key(&d.s)
 	if !ok {
 		return
 	}
-	if d.olink_ok && d.olink.peer_ok && inner.spki_sha256 == d.olink.peer.spki_sha256 {
-		d.outer = .Direct
-		logf(.Debug, "the outer TLS reaches the server directly")
-		return
+	if d.olink_ok && d.olink.peer_ok {
+		outer := d.olink.peer.spki_sha256
+		if outer == inner.spki_sha256 {
+			d.outer = .Direct
+			logf(.Debug, "the outer TLS reaches the server directly")
+			return
+		}
+		for pin in d.cfg.tls_transport_pins {
+			if outer == pin {
+				d.outer = .Direct
+				logf(.Debug, "the outer TLS reaches the server directly (its key matches tls-transport-pin)")
+				return
+			}
+		}
 	}
 	d.outer = .Terminated
 	if d.cfg.tls_transport_strict {
@@ -291,7 +301,7 @@ outer_check :: proc(d: ^Daemon) {
 		return
 	}
 	if d.cfg.tls_transport_sni == "" {
-		logf(.Warn, "the outer TLS is ended by another party whose certificate has a different key from the server's (a proxy that inspects TLS?); the inner session is still authenticated")
+		logf(.Warn, "the outer TLS is ended by another party whose certificate has a different key from the server's%s (a proxy that inspects TLS?); the inner session is still authenticated", " and from tls-transport-pin" if len(d.cfg.tls_transport_pins) > 0 else "")
 	} else {
 		logf(.Info, "the outer TLS is ended by another party (expected with tls-transport-sni %s) whose certificate has a different key from the server's; the inner session is still authenticated", d.cfg.tls_transport_sni)
 	}

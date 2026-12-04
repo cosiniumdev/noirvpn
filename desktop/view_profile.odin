@@ -184,11 +184,11 @@ edit_load :: proc(e: ^Edit, p: ^Profile, index: int) {
 			port        = p.port,
 			transport   = p.proto,
 			fingerprint = SAMPLE_FP,
-			key_type    = pf.KEY_ED25519,
+			key_type    = pf.KEY_MLDSA87,
 			user_pass   = p.login == .User_Pass,
 		}
 		form_ui_load(e, form, {})
-		set_text(&e.key_label, "Ed25519")
+		set_text(&e.key_label, KEY_LABEL[.Mldsa87])
 	} else {
 		set_text(&e.key_label, "ECDSA P-256")
 	}

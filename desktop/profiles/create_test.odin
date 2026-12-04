@@ -3,6 +3,7 @@
 
 package profiles
 
+import "core:encoding/json"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -327,5 +328,26 @@ test_override_mtu :: proc(t: ^testing.T) {
 		conn := cfg.client.connections[0]
 		testing.expect_value(t, conn.tun_mtu, 1380)
 		testing.expect_value(t, conn.mssfix.kind, config.Mssfix_Kind.Off)
+	}
+}
+
+// The stored key type names. `mldsa65` is the name of older profiles and stays.
+@(test)
+test_key_type_names :: proc(t: ^testing.T) {
+	testing.expect_value(t, KEY_MLDSA87, "mldsa87")
+	testing.expect_value(t, KEY_MLDSA65, "mldsa65")
+	testing.expect_value(t, KEY_MLDSA44, "mldsa44")
+	testing.expect_value(t, KEY_ED25519, "ed25519")
+	testing.expect_value(t, KEY_P256, "p256")
+
+	// A form with each name goes through meta.json and back.
+	for name in ([]string{KEY_MLDSA87, KEY_MLDSA65, KEY_MLDSA44, KEY_ED25519, KEY_P256}) {
+		f := good_form()
+		f.key_type = name
+		data, err := json.marshal(f, {}, context.temp_allocator)
+		testing.expect(t, err == nil)
+		back: Form
+		testing.expect(t, json.unmarshal(data, &back, allocator = context.temp_allocator) == nil)
+		testing.expect_value(t, back.key_type, name)
 	}
 }

@@ -146,6 +146,8 @@ Reject_Reason :: enum u8 {
 	// The client sent a username that is not the identity of its certificate
 	// (the pinned username, or the certificate name).
 	Username_Mismatch,
+	// The client key is below `min-key-level`.
+	Key_Level,
 	// CA mode: the certificate has no usable name field.
 	No_Identity,
 	// The name is not a valid identity (see `identity_check`).
@@ -249,6 +251,8 @@ reject_text :: proc "contextless" (r: Reject_Reason) -> string {
 		return "the client key is not in the peers file"
 	case .Key_Disabled:
 		return "the client key is disabled in the peers file"
+	case .Key_Level:
+		return "the client key is below min-key-level"
 	case .Username_Mismatch:
 		return "client username does not match the identity of its certificate"
 	case .No_Identity:

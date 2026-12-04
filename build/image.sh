@@ -11,7 +11,7 @@
 #   build/image.sh --no-cache   rebuild now, from scratch
 #
 # The pins live in build/Containerfile.alpine (ARG lines). The tag is generated
-# from ALPINE_VERSION and the first 7 characters of ODIN_COMMIT.
+# from ALPINE_VERSION, the first 7 characters of ODIN_COMMIT and OPENSSL_VERSION.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -26,7 +26,12 @@ if [[ ! $odin =~ ^[0-9a-f]{40}$ ]]; then
 	echo "image.sh: ODIN_COMMIT in $containerfile must be a full 40-character hash (got '$odin')" >&2
 	exit 1
 fi
-tag="localhost/noirvpn-build:alpine${alpine}-odin${odin:0:7}"
+openssl=$(pin OPENSSL_VERSION)
+if [[ ! $openssl =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "image.sh: OPENSSL_VERSION in $containerfile must look like 3.5.10 (got '$openssl')" >&2
+	exit 1
+fi
+tag="localhost/noirvpn-build:alpine${alpine}-odin${odin:0:7}-openssl${openssl}"
 
 mode=${1:-}
 case "$mode" in

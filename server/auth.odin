@@ -124,6 +124,8 @@ Auth_Policy :: struct {
 	// `connect-freq` (count per seconds, per source address).
 	connect_freq:     config.Rate_Limit,
 	connect_freq_set: bool,
+	// `min-key-level`: the lowest key of a client certificate.
+	min_key_level:    config.Min_Key_Level,
 }
 
 // The policy a server config asks for. Config checks have already checked
@@ -156,6 +158,7 @@ auth_policy_from_config :: proc(cfg: ^config.Server_Config) -> (p: Auth_Policy) 
 		p.proofs += {.Password}
 	}
 	p.optional = cfg.verify_client_cert == .Optional
+	p.min_key_level = cfg.min_key_level
 	p.web = cfg.auth_web
 	p.duplicate_cn = cfg.duplicate_cn
 	p.max_clients = cfg.max_clients
@@ -436,12 +439,53 @@ identify :: proc(a: ^Auth_State, in_: Auth_Input) -> (d: Decision, ok: bool) {
 	if !ok {
 		return
 	}
+	if !key_level_ok(a.policy.min_key_level, in_.key.key_type) {
+		return reject_known(a, d, .Key_Level), false
+	}
 	if a.policy.web && in_.token != .None {
 		// Tokens are for logins with no certificate. A password of this form
 		// never goes to the hash file.
 		return reject_known(a, d, .Token_Invalid), false
 	}
 	return password_rules(a, in_, d)
+}
+
+// Does the leaf key of a client reach the `min-key-level`? A level needs an
+// ML-DSA key of that level or higher; every other key type fails.
+key_level_ok :: proc "contextless" (min: config.Min_Key_Level, kind: ossl.Pub_Key_Type) -> bool {
+	switch min {
+	case .Any:
+		return true
+	case .Mldsa44:
+		return kind == .Mldsa44 || kind == .Mldsa65 || kind == .Mldsa87
+	case .Mldsa65:
+		return kind == .Mldsa65 || kind == .Mldsa87
+	case .Mldsa87:
+		return kind == .Mldsa87
+	}
+	return false
+}
+
+// The name of a key type, for the log of a refusal.
+key_type_text :: proc "contextless" (kind: ossl.Pub_Key_Type) -> string {
+	switch kind {
+	case .Ed25519:
+		return "Ed25519"
+	case .P256:
+		return "P-256"
+	case .Mldsa44:
+		return "ML-DSA-44"
+	case .Mldsa65:
+		return "ML-DSA-65"
+	case .Mldsa87:
+		return "ML-DSA-87"
+	case .Rsa:
+		return "RSA"
+	case .Ec:
+		return "ECDSA"
+	case .Other:
+	}
+	return "unknown"
 }
 
 // The reason to give when a certificate is missing or nothing vouched for it.

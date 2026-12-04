@@ -10,7 +10,7 @@ import "core:mem"
 //	identity_generate(kind, common_name) -> (Identity, Error)
 //	identity_destroy(&id)                  wipes and frees the key text
 //	cert_spki_sha256(cert_pem) -> (hash, ok)          the pin of a certificate
-//	cert_identity_kind(cert_pem) -> (kind, ok)        Ed25519 or ML-DSA-65, else ok is false
+//	cert_identity_kind(cert_pem) -> (kind, ok)        Ed25519 or ML-DSA-44, 65, 87, else ok is false
 //	identity_self_sign(key_pem, common_name) -> (cert_pem, Error)   the same certificate for a key that exists
 //
 // A new key with a certificate request (not self-signed) is in csr.odin.
@@ -25,6 +25,8 @@ Identity_Kind :: enum u8 {
 	Ed25519,
 	Mldsa65, // ML-DSA-65 (FIPS 204), a post-quantum signature
 	P256, // ECDSA on P-256, signed with SHA-256
+	Mldsa44, // ML-DSA-44
+	Mldsa87, // ML-DSA-87
 }
 
 // PEM texts. The key is PKCS#8 and not encrypted: the service needs it as it
@@ -52,8 +54,12 @@ EXT_CLIENT_AUTH := [?]u8{0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0
 // The algorithm identifiers in a SubjectPublicKeyInfo (RFC 8410, FIPS 204).
 @(private = "file")
 OID_ED25519 := [?]u8{0x2b, 0x65, 0x70}
-@(private = "file")
+@(private)
+OID_MLDSA44 := [?]u8{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x11}
+@(private)
 OID_MLDSA65 := [?]u8{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12}
+@(private)
+OID_MLDSA87 := [?]u8{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13}
 @(private = "file")
 OID_ED448 := [?]u8{0x2b, 0x65, 0x71}
 @(private = "file")
@@ -126,8 +132,7 @@ identity_self_sign :: proc(key_pem: []u8, common_name: string, allocator := cont
 	md: EVP_MD
 	switch {
 	case bytes_equal(oid, OID_ED25519[:]), bytes_equal(oid, OID_ED448[:]):
-	case len(oid) == len(OID_MLDSA65) && bytes_equal(oid[:len(oid) - 1], OID_MLDSA65[:len(OID_MLDSA65) - 1]):
-		// id-ml-dsa-44, -65, -87 differ in the last byte.
+	case is_mldsa_oid(oid):
 	case bytes_equal(oid, OID_RSA_ENCRYPTION[:]), bytes_equal(oid, OID_EC_PUBLIC_KEY[:]):
 		md = EVP_sha256()
 	case:
@@ -182,10 +187,28 @@ cert_identity_kind :: proc(cert_pem: []u8) -> (kind: Identity_Kind, ok: bool) {
 	switch {
 	case bytes_equal(oid, OID_ED25519[:]):
 		return .Ed25519, true
+	}
+	return mldsa_oid_kind(oid)
+}
+
+// The ML-DSA kind of an algorithm OID, or ok is false.
+@(private)
+mldsa_oid_kind :: proc(oid: []u8) -> (kind: Identity_Kind, ok: bool) {
+	switch {
+	case bytes_equal(oid, OID_MLDSA44[:]):
+		return .Mldsa44, true
 	case bytes_equal(oid, OID_MLDSA65[:]):
 		return .Mldsa65, true
+	case bytes_equal(oid, OID_MLDSA87[:]):
+		return .Mldsa87, true
 	}
 	return
+}
+
+@(private = "file")
+is_mldsa_oid :: proc(oid: []u8) -> bool {
+	_, ok := mldsa_oid_kind(oid)
+	return ok
 }
 
 // Fills the certificate: version 3, serial, dates, names, key, extensions,
@@ -376,7 +399,7 @@ spki_oid :: proc(der: []u8) -> []u8 {
 // Splits one DER element of tag `tag` off the front of `b`: its content and
 // the rest. Both are nil when `b` does not start with such an element.
 @(private)
-der_take :: proc(b: []u8, tag: u8) -> (content, rest: []u8) {
+der_take :: proc "contextless" (b: []u8, tag: u8) -> (content, rest: []u8) {
 	if len(b) < 2 || b[0] != tag {
 		return
 	}
@@ -400,7 +423,7 @@ der_take :: proc(b: []u8, tag: u8) -> (content, rest: []u8) {
 }
 
 @(private)
-bytes_equal :: proc(a, b: []u8) -> bool {
+bytes_equal :: proc "contextless" (a, b: []u8) -> bool {
 	if len(a) != len(b) || len(a) == 0 {
 		return false
 	}

@@ -31,9 +31,13 @@ Transport :: enum u8 {
 	Tls,
 }
 
+// The order is the order of the picker. Ed25519 and P-256 are legacy.
 Key_Type :: enum u8 {
-	Ed25519,
+	Mldsa87,
 	Mldsa65,
+	Mldsa44,
+	Ed25519,
+	P256,
 }
 
 Pq_Choice :: enum u8 {
@@ -53,13 +57,29 @@ TRANSPORT_LABEL := [Transport]string {
 	.Tls = "TLS",
 }
 KEY_NAME := [Key_Type]string {
-	.Ed25519 = pf.KEY_ED25519,
+	.Mldsa87 = pf.KEY_MLDSA87,
 	.Mldsa65 = pf.KEY_MLDSA65,
+	.Mldsa44 = pf.KEY_MLDSA44,
+	.Ed25519 = pf.KEY_ED25519,
+	.P256    = pf.KEY_P256,
 }
 KEY_LABEL := [Key_Type]string {
-	.Ed25519 = "Ed25519",
+	.Mldsa87 = "ML-DSA-87",
 	.Mldsa65 = "ML-DSA-65",
+	.Mldsa44 = "ML-DSA-44",
+	.Ed25519 = "Ed25519 (legacy)",
+	.P256    = "ECDSA P-256 (legacy)",
 }
+// The key type with this stored name.
+key_type_named :: proc(name: string) -> (kt: Key_Type, ok: bool) {
+	for k in Key_Type {
+		if KEY_NAME[k] == name {
+			return k, true
+		}
+	}
+	return
+}
+
 PQ_NAME := [Pq_Choice]string {
 	.Off     = "off",
 	.Prefer  = "",
@@ -145,7 +165,7 @@ form_ui_reset :: proc(f: ^Form_Ui) {
 	pf.wipe_string(f.ca)
 	pf.wipe_string(f.tls_crypt)
 	f.ca, f.tls_crypt = "", ""
-	f.transport, f.key_type, f.pq = .Udp, .Ed25519, .Prefer
+	f.transport, f.key_type, f.pq = .Udp, .Mldsa87, .Prefer
 	f.user_pass, f.port_edited, f.advanced, f.tried = false, false, false, false
 }
 
@@ -164,7 +184,9 @@ form_ui_load :: proc(e: ^Edit, form: pf.Form, s: pf.Secrets) {
 			f.transport = t
 		}
 	}
-	f.key_type = form.key_type == pf.KEY_MLDSA65 ? .Mldsa65 : .Ed25519
+	if k, found := key_type_named(form.key_type); found {
+		f.key_type = k
+	}
 	for q in Pq_Choice {
 		if PQ_NAME[q] == form.pq_mode {
 			f.pq = q
@@ -510,7 +532,8 @@ key_renew :: proc(app: ^App) {
 		return
 	}
 	store_reload(app)
-	label := KEY_LABEL[.Mldsa65 if form.key_type == pf.KEY_MLDSA65 else .Ed25519]
+	kt, _ := key_type_named(form.key_type)
+	label := KEY_LABEL[kt]
 	set_text(&e.pin, pin)
 	set_text(&e.key_label, label)
 	set_text(&e.cn, pf.peers_name(meta.name, context.temp_allocator))

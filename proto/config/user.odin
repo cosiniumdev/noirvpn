@@ -150,6 +150,7 @@ USER_ALLOWED := [?]string {
 	"tls-groups",
 	"tls-timeout",
 	"tls-transport-hello",
+	"tls-transport-pin",
 	"tls-transport-sni",
 	"tls-transport-strict",
 	"tls-transport-ws",

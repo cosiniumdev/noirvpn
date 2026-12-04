@@ -231,7 +231,7 @@ settings_load :: proc(s: ^Settings, cfg: ^config.Config, ask := Key_Ask.Never) -
 	case .Off:
 		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else "X25519:P-256:P-384:P-521"
 	case .Require:
-		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else "X25519MLKEM768"
+		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else (config.PQ_GROUPS_PHONE if ask == .Guest else config.PQ_GROUPS)
 	}
 
 	// The control wrapping of each remote.

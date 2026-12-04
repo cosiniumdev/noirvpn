@@ -60,11 +60,46 @@ MLDSA_CLIENT := Identity {
 	#load("testdata/mldsa65_client.spki.der"),
 }
 @(private = "file")
+MLDSA44_SERVER := Identity {
+	#load("testdata/mldsa44_server.crt.pem"),
+	#load("testdata/mldsa44_server.key.pem"),
+	#load("testdata/mldsa44_server.crt.der"),
+	#load("testdata/mldsa44_server.spki.der"),
+}
+@(private = "file")
+MLDSA44_CLIENT := Identity {
+	#load("testdata/mldsa44_client.crt.pem"),
+	#load("testdata/mldsa44_client.key.pem"),
+	#load("testdata/mldsa44_client.crt.der"),
+	#load("testdata/mldsa44_client.spki.der"),
+}
+@(private = "file")
+MLDSA87_SERVER := Identity {
+	#load("testdata/mldsa87_server.crt.pem"),
+	#load("testdata/mldsa87_server.key.pem"),
+	#load("testdata/mldsa87_server.crt.der"),
+	#load("testdata/mldsa87_server.spki.der"),
+}
+@(private = "file")
+MLDSA87_CLIENT := Identity {
+	#load("testdata/mldsa87_client.crt.pem"),
+	#load("testdata/mldsa87_client.key.pem"),
+	#load("testdata/mldsa87_client.crt.der"),
+	#load("testdata/mldsa87_client.spki.der"),
+}
+@(private = "file")
 RSA_SERVER := Identity {
 	#load("testdata/rsa_server.crt.pem"),
 	#load("testdata/rsa_server.key.pem"),
 	#load("testdata/rsa_server.crt.der"),
 	#load("testdata/rsa_server.spki.der"),
+}
+@(private = "file")
+RSA_CLIENT := Identity {
+	#load("testdata/rsa_client.crt.pem"),
+	#load("testdata/rsa_client.key.pem"),
+	#load("testdata/rsa_client.crt.der"),
+	#load("testdata/rsa_client.spki.der"),
 }
 @(private = "file")
 CA_PEM := #load("testdata/ca.crt.pem")
@@ -122,7 +157,7 @@ test_pin_check :: proc "contextless" (peer: Peer_Key, user: rawptr) -> bool {
 		}
 		return false
 	}
-	known := [?]^Identity{&ED_SERVER, &ED_CLIENT, &P256_SERVER, &P256_CLIENT, &MLDSA_SERVER, &MLDSA_CLIENT}
+	known := [?]^Identity{&ED_SERVER, &ED_CLIENT, &P256_SERVER, &P256_CLIENT, &MLDSA_SERVER, &MLDSA_CLIENT, &MLDSA44_SERVER, &MLDSA44_CLIENT, &MLDSA87_SERVER, &MLDSA87_CLIENT}
 	for id in known {
 		if sha256(id.spki_der) == peer.spki_sha256 {
 			return true
@@ -341,7 +376,7 @@ negotiate :: proc(t: ^testing.T, client_groups, server_groups: string) -> (group
 	testing.expect_value(t, cg, sg)
 	// Return constant strings: the name belongs to the library and `p` is
 	// destroyed on return. The library writes "x25519" in lower case.
-	for known in ([]string{"X25519MLKEM768", "X25519", "secp256r1"}) {
+	for known in ([]string{"X25519MLKEM768", "SecP384r1MLKEM1024", "X25519", "secp256r1"}) {
 		if strings.equal_fold(cg, known) {
 			return known, true
 		}
@@ -441,41 +476,43 @@ group_list_spellings :: proc(t: ^testing.T) {
 	testing.expect_value(t, g, "secp256r1")
 }
 
+@(private = "file")
+client_flights :: proc(t: ^testing.T, cgroups, sgroups: string) -> int {
+	p: Pair
+	defer pair_destroy(&p)
+	if !pair_init(t, &p, pinned(.Client, ED_CLIENT, cgroups), pinned(.Server, ED_SERVER, sgroups)) {
+		return -1
+	}
+	cs, ss := Handshake_Status.Want_More, Handshake_Status.Want_More
+	flights := 0
+	for _ in 0 ..< 16 {
+		if cs == .Want_More {
+			cs = tls_handshake_step(&p.c)
+		}
+		if tls_move(&p.c, &p.s) > 0 {
+			flights += 1
+		}
+		if ss == .Want_More {
+			ss = tls_handshake_step(&p.s)
+		}
+		tls_move(&p.s, &p.c)
+		if cs == .Done && ss == .Done {
+			return flights
+		}
+	}
+	testing.expect(t, false, "handshake did not finish")
+	return -1
+}
+
 // The cost of the fallback to a classical peer, counted in flights from the
 // client (1 = ClientHello alone, 3 = HelloRetryRequest happened). OpenSSL sends
 // only the first key share unless "*" is used. AWS-LC sends the hybrid and
 // X25519 shares when both are in the list. Only logged, plus a sanity bound.
 @(test)
 group_fallback_flights :: proc(t: ^testing.T) {
-	count :: proc(t: ^testing.T, cgroups, sgroups: string) -> int {
-		p: Pair
-		defer pair_destroy(&p)
-		if !pair_init(t, &p, pinned(.Client, ED_CLIENT, cgroups), pinned(.Server, ED_SERVER, sgroups)) {
-			return -1
-		}
-		cs, ss := Handshake_Status.Want_More, Handshake_Status.Want_More
-		flights := 0
-		for _ in 0 ..< 16 {
-			if cs == .Want_More {
-				cs = tls_handshake_step(&p.c)
-			}
-			if tls_move(&p.c, &p.s) > 0 {
-				flights += 1
-			}
-			if ss == .Want_More {
-				ss = tls_handshake_step(&p.s)
-			}
-			tls_move(&p.s, &p.c)
-			if cs == .Done && ss == .Done {
-				return flights
-			}
-		}
-		testing.expect(t, false, "handshake did not finish")
-		return -1
-	}
-	plain := count(t, "X25519MLKEM768:X25519", "X25519")
-	starred := count(t, "*X25519MLKEM768:*X25519", "X25519")
-	both := count(t, "X25519MLKEM768:X25519", "X25519MLKEM768:X25519")
+	plain := client_flights(t, "X25519MLKEM768:X25519", "X25519")
+	starred := client_flights(t, "*X25519MLKEM768:*X25519", "X25519")
+	both := client_flights(t, "X25519MLKEM768:X25519", "X25519MLKEM768:X25519")
 	log.infof("client flights: hybrid-first vs classical server %d, with '*' %d, vs hybrid server %d", plain, starred, both)
 	testing.expect(t, plain >= 2 && plain <= 3)
 	testing.expect(t, starred == 2, "with both shares sent there must be no retry")
@@ -497,6 +534,93 @@ mldsa_with_classical_group :: proc(t: ^testing.T) {
 }
 
 // --- key pinning ---
+
+// Both hybrid groups, in the lists of a server or desktop and of a phone. When
+// both ends list both groups, the first group of the client wins and the
+// handshake needs no HelloRetryRequest.
+@(test)
+group_both_hybrid_groups_in_every_order :: proc(t: ^testing.T) {
+	DESK :: "SecP384r1MLKEM1024:X25519MLKEM768"
+	PHONE :: "X25519MLKEM768:SecP384r1MLKEM1024"
+	rows := [?]struct {
+		client, server, want: string,
+	}{{DESK, DESK, "SecP384r1MLKEM1024"}, {PHONE, DESK, "X25519MLKEM768"}, {DESK, PHONE, "SecP384r1MLKEM1024"}, {PHONE, PHONE, "X25519MLKEM768"}}
+	for r in rows {
+		g, ok := negotiate(t, r.client, r.server)
+		testing.expectf(t, ok, "client %s, server %s", r.client, r.server)
+		testing.expectf(t, g == r.want, "client %s, server %s: group %s, want %s", r.client, r.server, g, r.want)
+		testing.expect_value(t, client_flights(t, r.client, r.server), 2)
+	}
+}
+
+// A list with one group forces that group, with one retry when the client sent
+// another key share first.
+@(test)
+group_single_hybrid_group_is_forced :: proc(t: ^testing.T) {
+	g, ok := negotiate(t, "SecP384r1MLKEM1024", "SecP384r1MLKEM1024")
+	testing.expect(t, ok)
+	testing.expect_value(t, g, "SecP384r1MLKEM1024")
+	g, ok = negotiate(t, "X25519MLKEM768:SecP384r1MLKEM1024", "SecP384r1MLKEM1024")
+	testing.expect(t, ok)
+	testing.expect_value(t, g, "SecP384r1MLKEM1024")
+	g, ok = negotiate(t, "SecP384r1MLKEM1024:X25519MLKEM768", "X25519MLKEM768")
+	testing.expect(t, ok)
+	testing.expect_value(t, g, "X25519MLKEM768")
+}
+
+@(private = "file")
+Seen_Key :: struct {
+	kind:  Pub_Key_Type,
+	calls: int,
+}
+
+@(private = "file")
+record_key :: proc "contextless" (peer: Peer_Key, user: rawptr) -> bool {
+	s := (^Seen_Key)(user)
+	s.kind = peer.key_type
+	s.calls += 1
+	return true
+}
+
+// `Peer_Key` names the algorithm of the leaf key, in the pin check and after
+// the handshake, for each key type of both sides.
+@(test)
+peer_key_names_the_algorithm :: proc(t: ^testing.T) {
+	rows := [?]struct {
+		name:           string,
+		server, client: Identity,
+		skind, ckind:   Pub_Key_Type,
+	}{
+		{"ed25519", ED_SERVER, ED_CLIENT, .Ed25519, .Ed25519},
+		{"p256", P256_SERVER, P256_CLIENT, .P256, .P256},
+		{"rsa", RSA_SERVER, RSA_CLIENT, .Rsa, .Rsa},
+		{"mldsa44", MLDSA44_SERVER, MLDSA44_CLIENT, .Mldsa44, .Mldsa44},
+		{"mldsa65", MLDSA_SERVER, MLDSA_CLIENT, .Mldsa65, .Mldsa65},
+		{"mldsa87", MLDSA87_SERVER, MLDSA87_CLIENT, .Mldsa87, .Mldsa87},
+		{"mldsa87 server, p256 client", MLDSA87_SERVER, P256_CLIENT, .Mldsa87, .P256},
+		{"ed25519 server, mldsa44 client", ED_SERVER, MLDSA44_CLIENT, .Ed25519, .Mldsa44},
+	}
+	for r in rows {
+		sc, ss: Seen_Key
+		ccfg := pinned(.Client, r.client)
+		scfg := pinned(.Server, r.server)
+		ccfg.pin_check, ccfg.pin_user = record_key, &sc
+		scfg.pin_check, scfg.pin_user = record_key, &ss
+		p: Pair
+		defer pair_destroy(&p)
+		if !pair_init(t, &p, ccfg, scfg) || !handshake_ok(t, &p) {
+			continue
+		}
+		testing.expectf(t, ss.calls > 0 && ss.kind == r.ckind, "%s: the server pin check saw %v", r.name, ss.kind)
+		testing.expectf(t, sc.calls > 0 && sc.kind == r.skind, "%s: the client pin check saw %v", r.name, sc.kind)
+		ck, ok1 := tls_peer_key(&p.s)
+		sk, ok2 := tls_peer_key(&p.c)
+		testing.expect(t, ok1 && ok2)
+		testing.expectf(t, ck.key_type == r.ckind, "%s: tls_peer_key of the client: %v", r.name, ck.key_type)
+		testing.expectf(t, sk.key_type == r.skind, "%s: tls_peer_key of the server: %v", r.name, sk.key_type)
+	}
+}
+
 
 // Handshake with `server` and `client` identities in pinned mode, then check
 // that each side sees the other's key and certificate exactly as the files say.
@@ -545,6 +669,26 @@ pinning_p256 :: proc(t: ^testing.T) {
 @(test)
 pinning_mldsa65 :: proc(t: ^testing.T) {
 	check_pinning(t, "mldsa65", MLDSA_SERVER, MLDSA_CLIENT)
+}
+
+// ML-DSA-44 and ML-DSA-87 certificates in a TLS 1.3 handshake.
+@(test)
+pinning_mldsa44 :: proc(t: ^testing.T) {
+	check_pinning(t, "mldsa44", MLDSA44_SERVER, MLDSA44_CLIENT)
+}
+
+@(test)
+pinning_mldsa87 :: proc(t: ^testing.T) {
+	check_pinning(t, "mldsa87", MLDSA87_SERVER, MLDSA87_CLIENT)
+}
+
+// The two sides use different ML-DSA sets, in both directions.
+@(test)
+pinning_mixed_mldsa_sets :: proc(t: ^testing.T) {
+	check_pinning(t, "mldsa87 server, mldsa44 client", MLDSA87_SERVER, MLDSA44_CLIENT)
+	check_pinning(t, "mldsa44 server, mldsa87 client", MLDSA44_SERVER, MLDSA87_CLIENT)
+	check_pinning(t, "mldsa65 server, mldsa87 client", MLDSA_SERVER, MLDSA87_CLIENT)
+	check_pinning(t, "mldsa44 server, mldsa65 client", MLDSA44_SERVER, MLDSA_CLIENT)
 }
 
 // A client with an ML-DSA key and a server with an Ed25519 key, mixed.

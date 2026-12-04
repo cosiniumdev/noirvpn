@@ -5,12 +5,12 @@
 #
 # Alpine 3.24 with:
 #   - the Odin compiler, built from a pinned commit (Alpine has no Odin package)
-#   - OpenSSL 3.5 headers and static libs (Alpine packages)
+#   - OpenSSL 3.5 headers and static libs (Alpine packages, pinned version)
 #   - AWS-LC, built from source as static libs in /opt/aws-lc
 #   - nng, built from source as static libs in /usr/local
 #
-# All pins are the ARG lines below. build/image.sh and build/musl.sh read
-# ALPINE_VERSION and ODIN_COMMIT from this file to build the image tag, so only
+# All pins are the ARG lines below. build/image.sh reads ALPINE_VERSION,
+# ODIN_COMMIT and OPENSSL_VERSION from this file to build the image tag, so only
 # this file needs a pin change. See build/README.md.
 #
 # Build with build/image.sh (or let build/musl.sh do it).
@@ -20,6 +20,11 @@ ARG ALPINE_VERSION=3.24
 # Odin commit that matches the dev machine:
 #   `odin version` -> dev-2026-11-nightly:ece728c (nightly build of 2026-11-15)
 ARG ODIN_COMMIT=ece728cb96f67000e7d6e7105e70e26d11c26186
+
+# OpenSSL release of the Alpine packages. Alpine keeps only the newest build of
+# a package, so the image build stops when Alpine moves to a newer release. Then
+# change this pin to the version that Alpine has.
+ARG OPENSSL_VERSION=3.5.10
 
 # LLVM major version. 22 is the version Odin suggests in build_odin.sh and
 # the default LLVM of Alpine 3.24.
@@ -38,6 +43,7 @@ ARG AWSLC_SHA512=c3df7ff5f7288e146ffd116447c4a57a16d1a55e607cdefe4e9d709a4d1f7ef
 # ---------------------------------------------------------------------------
 FROM docker.io/library/alpine:${ALPINE_VERSION} AS runtime-base
 ARG LLVM_VERSION
+ARG OPENSSL_VERSION
 
 # build-base: gcc (crt files, libgcc.a), binutils (ld), make. Odin links with
 # `clang`, which needs these. libstdc++ and libLLVM come with clang.
@@ -53,11 +59,12 @@ RUN apk add --no-cache \
         clang${LLVM_VERSION} \
         musl-dev \
         linux-headers \
-        openssl-dev \
-        openssl-libs-static \
+        openssl-dev~${OPENSSL_VERSION} \
+        openssl-libs-static~${OPENSSL_VERSION} \
         pkgconf \
         file \
-        git
+        git \
+    && grep -q "OPENSSL_VERSION_STR \"${OPENSSL_VERSION}\"" /usr/include/openssl/opensslv.h
 
 # ---------------------------------------------------------------------------
 # builder-base: extra tools needed only to build the pieces below.

@@ -32,7 +32,7 @@ Form :: struct {
 	transport:   string `json:"transport"`,
 	// Hex with colons; "" when the profile has a CA.
 	fingerprint: string `json:"fingerprint"`,
-	// "ed25519" or "mldsa65".
+	// One of the KEY_ names.
 	key_type:    string `json:"key_type"`,
 	// Text of the fields; "" uses the default.
 	mtu:         string `json:"mtu,omitempty"`,
@@ -67,8 +67,11 @@ Form_Field :: enum u8 {
 	Extra,
 }
 
+// The key types of a new key. Ed25519 and P-256 are legacy.
 KEY_ED25519 :: "ed25519"
+KEY_MLDSA44 :: "mldsa44"
 KEY_MLDSA65 :: "mldsa65"
+KEY_MLDSA87 :: "mldsa87"
 
 // tun-mtu: the parser takes 100 to 65535; the packet slots of the daemon hold
 // at most 2246 bytes of payload, and IPv4 needs 576.

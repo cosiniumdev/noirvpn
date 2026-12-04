@@ -198,6 +198,7 @@ test_auth_fail_reasons :: proc(t: ^testing.T) {
 	testing.expect_value(t, auth_fail_reason(.Client_Disabled), "key_disabled")
 	testing.expect_value(t, auth_fail_reason(.Username_Mismatch), "name_mismatch")
 	testing.expect_value(t, auth_fail_reason(.Chain_Not_Verified), "bad_certificate")
+	testing.expect_value(t, auth_fail_reason(.Key_Level), "bad_certificate")
 	testing.expect_value(t, auth_fail_reason(.Max_Clients), "max_clients")
 	testing.expect_value(t, auth_fail_reason(.Rate_Limited), "rate_limit")
 	testing.expect_value(t, auth_fail_reason(.External_Denied), "external_denied")

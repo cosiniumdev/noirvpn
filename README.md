@@ -199,7 +199,8 @@ Follow the steps below to ensure that they are compatible.
 | `peer-passwords` | file path | - | User names and password hashes; the server checks client passwords itself.<br>`peer-passwords /etc/noirvpn/users`<br>A line: `alice<TAB>pbkdf2-sha256:260000:<salt>:<hash>` |
 | `auth-external` | seconds (optional) | off | A controller on the control bus decides each login, within the timeout.<br>`auth-external 30` |
 | `auth-web` | none | off | Web sign-in through the controller. Needs `auth-external` and `verify-client-cert optional`.<br>`auth-web` |
-| `pq-mode` | `off`, `prefer`, `require` | `prefer` | Hybrid post-quantum key exchange (X25519MLKEM768).<br>`pq-mode require` |
+| `pq-mode` | `off`, `prefer`, `require` | `prefer` | Hybrid post-quantum key exchange. `require` lists only the hybrid groups SecP384r1MLKEM1024 and X25519MLKEM768.<br>`pq-mode require` |
+| `min-key-level` | `any`, `mldsa44`, `mldsa65`, `mldsa87` | `any` | Server only. The lowest ML-DSA level of a client key. A level refuses Ed25519, P-256, RSA and lower levels.<br>`min-key-level mldsa65` |
 | `datapath` | `userspace`, `dco`, `udco`, `auto` | `userspace` | Who moves the packets: this process, the Linux `ovpn` kernel module (6.16 or later), a userspace DCO service, or the best one available.<br>`datapath auto` |
 | `dco-socket` | socket path | `/run/udco/udco.sock` | Socket of the DCO service, for `datapath udco` or `auto`.<br>`dco-socket /run/udco/udco.sock` |
 | `workers` | number of threads | `0` (none) | Crypto worker threads; clients are spread over them.<br>`workers 4` |

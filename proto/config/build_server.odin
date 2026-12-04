@@ -114,6 +114,21 @@ handle_server :: proc(b: ^Build, d: ^Directive) -> bool {
 			return true
 		}
 		note_first(b, d)
+	case "min-key-level":
+		switch a[0] {
+		case "any":
+			sv.min_key_level = .Any
+		case "mldsa44":
+			sv.min_key_level = .Mldsa44
+		case "mldsa65":
+			sv.min_key_level = .Mldsa65
+		case "mldsa87":
+			sv.min_key_level = .Mldsa87
+		case:
+			berr(b, d, "must be any, mldsa44, mldsa65 or mldsa87, not '%s'", a[0])
+			return true
+		}
+		note_first(b, d)
 	case "peer-passwords":
 		sv.peer_passwords = a[0]
 		note_first(b, d)

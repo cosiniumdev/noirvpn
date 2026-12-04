@@ -91,10 +91,14 @@ identity_kind :: proc(key_type: string) -> ossl.Identity_Kind {
 	switch key_type {
 	case pf.KEY_MLDSA65:
 		return .Mldsa65
+	case pf.KEY_MLDSA44:
+		return .Mldsa44
+	case pf.KEY_ED25519:
+		return .Ed25519
 	case pf.KEY_P256:
 		return .P256
 	}
-	return .Ed25519
+	return .Mldsa87
 }
 
 @(private = "file")
@@ -104,8 +108,12 @@ key_type_label :: proc(t: ossl.Pub_Key_Type) -> string {
 		return "Ed25519"
 	case .P256:
 		return "ECDSA P-256"
+	case .Mldsa44:
+		return "ML-DSA-44"
 	case .Mldsa65:
 		return "ML-DSA-65"
+	case .Mldsa87:
+		return "ML-DSA-87"
 	case .Rsa:
 		return "RSA"
 	case .Ec:

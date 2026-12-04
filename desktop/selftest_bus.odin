@@ -1343,7 +1343,7 @@ selftest_create_service :: proc(base: ^App, failed: ^int, check: proc(name: stri
 	transport_set(fu, .Tcp)
 	create_submit(app)
 	ok = pump(app, f, not_pending, 5)
-	check("create service: an Ed25519 key, named after the host", ok && current_view(app) == .Created && strings.has_prefix(m.pin, "sha256:") && m.name == "192.0.2.10" && app.n_profiles == 2, failed)
+	check("create service: the default ML-DSA-87 key, named after the host", ok && current_view(app) == .Created && strings.has_prefix(m.pin, "sha256:") && m.name == "192.0.2.10" && app.n_profiles == 2, failed)
 	pop_view(app)
 
 	// An imported profile with an inline certificate shows its pin, and its
@@ -1549,7 +1549,7 @@ selftest_key_request :: proc(app: ^App, f: ^Fake, k: int, other_cert, dir: strin
 	key_request_make(app)
 	check("key request: an empty common name stops Make", !kr.has && kr.tried, failed)
 	ui.field_set(&kr.cn, "Bob laptop")
-	kr.key_type = 1
+	kr.key_type = 4 // ECDSA P-256
 	key_request_make(app)
 	// Frames free the temp allocator: what lives across a pump is allocated.
 	key_file := fmt.aprintf("%s/store/%s/%s", dir, e.id, pf.REQUEST_KEY_FILE)

@@ -188,7 +188,7 @@ auth_fail_reason :: proc "contextless" (r: server.Reject_Reason) -> string {
 		return "key_disabled"
 	case .Username_Mismatch:
 		return "name_mismatch"
-	case .No_Identity, .Bad_Identity, .Chain_Not_Verified:
+	case .No_Identity, .Bad_Identity, .Chain_Not_Verified, .Key_Level:
 		return "bad_certificate"
 	case .Max_Clients, .Id_Exhausted:
 		return "max_clients"

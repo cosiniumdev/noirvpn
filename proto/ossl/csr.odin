@@ -20,7 +20,7 @@ import "core:strings"
 // name, and an extensionRequest attribute (RFC 2985) with the extensions that a
 // server with `remote-cert-tls client` asks for: key usage digitalSignature
 // (critical), extended key usage clientAuth. The key signs it: SHA-256 for P-256,
-// no digest for Ed25519 and ML-DSA-65.
+// no digest for Ed25519 and ML-DSA.
 
 // A new key and its request. The key is PKCS#8 and not encrypted: a secret.
 // Free both texts with `csr_destroy`, which wipes the key first.
@@ -38,6 +38,8 @@ Pub_Key_Type :: enum u8 {
 	Mldsa65, // ML-DSA-65
 	Rsa,
 	Ec, // ECDSA on another curve
+	Mldsa44, // ML-DSA-44
+	Mldsa87, // ML-DSA-87
 }
 
 // What `cert_read` tells about a certificate. The strings are allocated; free
@@ -80,8 +82,6 @@ OID_EC := [?]u8{0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01}
 OID_P256 := [?]u8{0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07}
 @(private = "file")
 OID_ED25519 := [?]u8{0x2b, 0x65, 0x70}
-@(private = "file")
-OID_MLDSA65 := [?]u8{0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12}
 
 // Creates a new key of `kind` and a request for it. `common_name` is UTF-8, 1 to
 // 64 bytes. The strings are allocated with `allocator`.
@@ -321,16 +321,20 @@ cert_info_of :: proc(x: X509, allocator: mem.Allocator) -> (info: Cert_Info, err
 }
 
 // The kind of key of a DER SubjectPublicKeyInfo.
-@(private = "file")
-spki_key_type :: proc(der: []u8) -> Pub_Key_Type {
+@(private)
+spki_key_type :: proc "contextless" (der: []u8) -> Pub_Key_Type {
 	outer, _ := der_take(der, 0x30)
 	alg, _ := der_take(outer, 0x30)
 	oid, params := der_take(alg, 0x06)
 	switch {
 	case bytes_equal(oid, OID_ED25519[:]):
 		return .Ed25519
+	case bytes_equal(oid, OID_MLDSA44[:]):
+		return .Mldsa44
 	case bytes_equal(oid, OID_MLDSA65[:]):
 		return .Mldsa65
+	case bytes_equal(oid, OID_MLDSA87[:]):
+		return .Mldsa87
 	case bytes_equal(oid, OID_RSA[:]), bytes_equal(oid, OID_RSA_PSS[:]):
 		return .Rsa
 	case bytes_equal(oid, OID_EC[:]):

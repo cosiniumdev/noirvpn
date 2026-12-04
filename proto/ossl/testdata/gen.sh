@@ -36,7 +36,9 @@ selfsigned() {
 base_files() {
 	selfsigned ed25519 -newkey ed25519
 	selfsigned p256 -newkey ec -pkeyopt ec_paramgen_curve:P-256
+	selfsigned mldsa44 -newkey ML-DSA-44
 	selfsigned mldsa65 -newkey ML-DSA-65
+	selfsigned mldsa87 -newkey ML-DSA-87
 	selfsigned rsa -newkey rsa:2048
 
 	# A small CA, and server/client certificates it signs (for the chain mode).

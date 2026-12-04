@@ -92,6 +92,7 @@ Build :: struct {
 	dns_options:      [dynamic]Raw_Option,
 	push:             [dynamic]string,
 	fingerprints:     [dynamic][32]u8,
+	transport_pins:   [dynamic][PIN_LEN]u8,
 	bus_allow:        [dynamic]Bus_Allow,
 	remote_cert_ku:   [dynamic]u16,
 	iroutes:          [dynamic]Iroute,
@@ -232,6 +233,7 @@ new_build :: proc(store: ^Store, parse_diags: []Diagnostic) -> (b: Build) {
 	b.dns_options.allocator = a
 	b.push.allocator = a
 	b.fingerprints.allocator = a
+	b.transport_pins.allocator = a
 	b.bus_allow.allocator = a
 	b.remote_cert_ku.allocator = a
 	b.iroutes.allocator = a

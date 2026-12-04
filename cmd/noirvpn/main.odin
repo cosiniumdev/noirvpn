@@ -190,19 +190,24 @@ run :: proc(argv: []string) -> Exit {
 		}
 	}
 	d.inst_name = name
+	// The outer TLS context reads the key exchange groups of the settings.
+	d.set = settings
+	settings = {}
 	if !daemon_init(d, &cfg) {
 		code := d.exit_code if d.exit_code != .Ok else Exit.System
+		settings = d.set
+		d.set = {}
 		daemon_destroy(d)
 		return code
 	}
 	if !bus_start(&d.loop, &cfg, .Client, name, cli.args, on_cli_bus) {
 		bus_stop_quiet()
+		settings = d.set
+		d.set = {}
 		daemon_destroy(d)
 		return .System
 	}
 	d.bus_state = "stopped" if service else "waiting"
-	d.set = settings
-	settings = {}
 	write_pidfile(cfg.client.writepid)
 	if !priv_apply(tun_later = true) {
 		remove_pidfile(cfg.client.writepid)

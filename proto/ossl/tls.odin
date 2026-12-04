@@ -92,6 +92,7 @@ Pin_Verdict :: enum u8 {
 Peer_Key :: struct {
 	spki_sha256: [SHA256_LEN]u8, // SHA-256 of the DER public key: the pin
 	cert_sha256: [SHA256_LEN]u8, // SHA-256 of the whole DER certificate (upstream `peer-fingerprint`)
+	key_type:    Pub_Key_Type, // the algorithm of the leaf key
 }
 
 // Decides whether a peer key is accepted in `.Pinned` mode. Runs inside the TLS
@@ -489,7 +490,7 @@ check_pin :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
 	peer: Peer_Key
 	ok1, ok2 := false, false
 	if x != nil {
-		peer.spki_sha256, ok1 = spki_sha256_of(x)
+		peer.spki_sha256, peer.key_type, ok1 = spki_of(x)
 		peer.cert_sha256, ok2 = cert_sha256_of(x)
 	}
 	if !ok1 || !ok2 || !hook.check(peer, hook.user) {
@@ -510,7 +511,7 @@ either_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint 
 	peer: Peer_Key
 	ok1, ok2 := false, false
 	if x != nil {
-		peer.spki_sha256, ok1 = spki_sha256_of(x)
+		peer.spki_sha256, peer.key_type, ok1 = spki_of(x)
 		peer.cert_sha256, ok2 = cert_sha256_of(x)
 	}
 	if !ok1 || !ok2 {
@@ -1198,7 +1199,7 @@ tls_peer_key :: proc(s: ^Tls_Session) -> (key: Peer_Key, ok: bool) {
 	}
 	defer X509_free(x)
 	ok1, ok2: bool
-	key.spki_sha256, ok1 = spki_sha256_of(x)
+	key.spki_sha256, key.key_type, ok1 = spki_of(x)
 	key.cert_sha256, ok2 = cert_sha256_of(x)
 	if !ok1 || !ok2 {
 		return {}, false
@@ -1300,6 +1301,13 @@ serial_bytes_of :: proc "contextless" (x: X509, out: ^[SERIAL_BYTES_MAX]u8) -> (
 
 @(private = "file")
 spki_sha256_of :: proc "contextless" (x: X509) -> (hash: [SHA256_LEN]u8, ok: bool) {
+	hash, _, ok = spki_of(x)
+	return
+}
+
+// The pin and the key algorithm of the leaf key.
+@(private = "file")
+spki_of :: proc "contextless" (x: X509) -> (hash: [SHA256_LEN]u8, kind: Pub_Key_Type, ok: bool) {
 	pkey := X509_get0_pubkey(x) // borrowed from `x`
 	if pkey == nil {
 		ERR_clear_error()
@@ -1317,7 +1325,7 @@ spki_sha256_of :: proc "contextless" (x: X509) -> (hash: [SHA256_LEN]u8, ok: boo
 		ERR_clear_error()
 		return
 	}
-	return sha256(buf[:n]), true
+	return sha256(buf[:n]), spki_key_type(buf[:n]), true
 }
 
 @(private = "file")

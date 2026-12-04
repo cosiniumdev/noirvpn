@@ -4,6 +4,7 @@
 #+build linux
 package main
 
+import "core:encoding/base64"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -247,7 +248,7 @@ server_settings_load :: proc(s: ^Server_Settings, cfg: ^config.Config, ask := Ke
 	case .Off:
 		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else "X25519:P-256:P-384:P-521"
 	case .Require:
-		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else "X25519MLKEM768"
+		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else config.PQ_GROUPS
 	}
 
 	// The control channel wrapping: one plain mode, and tls-crypt-v2 on top or
@@ -365,6 +366,24 @@ load_transport_identity :: proc(s: ^Server_Settings, c: ^config.Server_Config) {
 			add_error(s, "`proto tls-server` uses `cert` for the outer TLS, but its key is not a classical one (ECDSA or RSA; ML-DSA?), and a middlebox can refuse an unknown signature algorithm. Set an ECDSA or RSA certificate and key with tls-transport-cert and tls-transport-key")
 		}
 	}
+}
+
+// The `tls-transport-pin` value of the outer certificate when its key differs
+// from the key of `cert`, so clients need it to see a direct path. "" otherwise.
+transport_pin_text :: proc(s: ^Server_Settings, allocator := context.temp_allocator) -> string {
+	if !s.transport_own || len(s.transport_cert_pem) == 0 {
+		return ""
+	}
+	outer, oerr := ossl.cert_read(s.transport_cert_pem, context.temp_allocator)
+	if oerr != .None {
+		return ""
+	}
+	inner, ierr := ossl.cert_read(s.cert_pem, context.temp_allocator)
+	if ierr == .None && inner.spki_sha256 == outer.spki_sha256 {
+		return ""
+	}
+	b64, _ := base64.encode(outer.spki_sha256[:], allocator = context.temp_allocator)
+	return strings.concatenate({"sha256:", b64}, allocator)
 }
 
 // The peers file, read once for the check (the daemon loads it again when it

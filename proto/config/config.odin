@@ -297,11 +297,28 @@ Tls_Version :: enum u8 {
 	V1_3,
 }
 
+// The groups of `pq-mode require`: the two hybrid groups, no classical one.
+// When both ends list both, the first group of the TLS client wins with no
+// extra round trip, so a desktop and a server list the 1024 group first and a
+// phone lists the cheaper one first.
+PQ_GROUPS :: "SecP384r1MLKEM1024:X25519MLKEM768"
+PQ_GROUPS_PHONE :: "X25519MLKEM768:SecP384r1MLKEM1024"
+
 Pq_Mode :: enum u8 {
 	// Default: hybrid key exchange first, classical groups as fallback.
 	Prefer,
 	Off,
 	Require,
+}
+
+// `min-key-level`: the lowest client key a server accepts.
+Min_Key_Level :: enum u8 {
+	// Every key type, the legacy ones too (default).
+	Any,
+	// An ML-DSA key of this level or higher.
+	Mldsa44,
+	Mldsa65,
+	Mldsa87,
 }
 
 Peer_Keys_Mode :: enum u8 {
@@ -775,6 +792,9 @@ Client_Config :: struct {
 	// `tls-transport-strict`: an outer certificate that is not the server's
 	// key fails the attempt.
 	tls_transport_strict: bool,
+	// `tls-transport-pin`: the SPKI hashes of outer keys that belong to the
+	// server, besides the key of its inner certificate.
+	tls_transport_pins:   [][PIN_LEN]u8,
 	auth_user_pass:       Maybe(Auth_User_Pass),
 	auth_retry:           Auth_Retry,
 	pull_filters:         []Pull_Filter,
@@ -898,6 +918,8 @@ Server_Config :: struct {
 	// noirvpn extensions.
 	peer_keys:             string,
 	peer_keys_mode:        Peer_Keys_Mode,
+	// `min-key-level`: checked on the leaf key of every client certificate.
+	min_key_level:         Min_Key_Level,
 	// `peer-passwords`: the file of user names and password hashes ("" if not
 	// set). A password source, with `auth-external`.
 	peer_passwords:        string,

@@ -14,8 +14,8 @@ import "noir:proto/ossl"
 //   (`ossl.Peer_Key.spki_sha256`). Both pin kinds (`sha256:`, `mldsa65-sha256:`)
 //   are that digest, which covers the algorithm identifier, so an ML-DSA-65 key
 //   and an Ed25519 key never share one. The table is keyed by the digest alone.
-//   It cannot check the kind against the key algorithm (`Peer_Key` lacks it;
-//   SPEC-GAP, harmless).
+//   The kind is not checked against the key algorithm (`Peer_Key.key_type`);
+//   `min-key-level` is the only algorithm rule.
 // - A table is built once and never changes. Reload builds a new one and swaps a
 //   pointer in the `Pin_Store`. The TLS check (`pin_check`) reads that pointer,
 //   looks up and returns, with no allocation and no lock: safe in the TLS

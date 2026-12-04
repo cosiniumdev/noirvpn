@@ -10,7 +10,11 @@ when NOIR_CRYPTO == "awslc" {
 	@(private = "file")
 	NID_PQDSA :: 993
 	@(private = "file")
+	NID_MLDSA44 :: 994
+	@(private = "file")
 	NID_MLDSA65 :: 995
+	@(private = "file")
+	NID_MLDSA87 :: 996
 
 	// A key generation context for `kind`, ready for EVP_PKEY_keygen, or nil.
 	// AWS-LC has one key type for all ML-DSA sets (EVP_PKEY_PQDSA); the set is
@@ -20,7 +24,7 @@ when NOIR_CRYPTO == "awslc" {
 		switch kind {
 		case .Ed25519:
 			id = NID_ED25519
-		case .Mldsa65:
+		case .Mldsa44, .Mldsa65, .Mldsa87:
 			id = NID_PQDSA
 		case .P256:
 			id = EVP_PKEY_EC
@@ -30,8 +34,13 @@ when NOIR_CRYPTO == "awslc" {
 			return nil
 		}
 		ok := true
-		if kind == .Mldsa65 {
+		#partial switch kind {
+		case .Mldsa44:
+			ok = EVP_PKEY_CTX_pqdsa_set_params(ctx, NID_MLDSA44) == 1
+		case .Mldsa65:
 			ok = EVP_PKEY_CTX_pqdsa_set_params(ctx, NID_MLDSA65) == 1
+		case .Mldsa87:
+			ok = EVP_PKEY_CTX_pqdsa_set_params(ctx, NID_MLDSA87) == 1
 		}
 		ok = ok && EVP_PKEY_keygen_init(ctx) == 1
 		// The curve is a parameter of the key generation, set after the init.

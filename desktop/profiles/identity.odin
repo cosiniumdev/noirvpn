@@ -32,7 +32,7 @@ Request :: struct {
 	csr:         string `json:"csr"`,
 	pin:         string `json:"pin"`,
 	common_name: string `json:"common_name"`,
-	// "ed25519", "p256" or "mldsa65".
+	// One of the KEY_ names.
 	key_type:    string `json:"key_type"`,
 	// Unix seconds.
 	created:     i64 `json:"created"`,

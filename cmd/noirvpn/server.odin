@@ -412,6 +412,9 @@ srv_init :: proc(d: ^Srv) -> (ok: bool) {
 			return false
 		}
 		d.tls_ctx_ok = true
+		if pin := transport_pin_text(&d.set); pin != "" {
+			logf(.Notice, "outer TLS key: %s (for tls-transport-pin in the client profiles)", pin)
+		}
 		break
 	}
 

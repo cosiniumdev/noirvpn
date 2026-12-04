@@ -24,7 +24,7 @@ import pf "profiles"
 import "ui"
 
 REQ_INTRO :: "Create a new private key on this device and a request (CSR) for your certificate authority. The private key never leaves this device."
-REQ_TYPE_CAPTION :: "Use ECDSA P-256 if your certificate authority does not sign Ed25519 keys. ML-DSA-65 is post-quantum and only works with a noirvpn server."
+REQ_TYPE_CAPTION :: "Use a legacy type only if your certificate authority cannot sign ML-DSA keys."
 REQ_GIVE_CAPTION :: "Give the request to your certificate authority. Give the key pin to the administrator of a noirvpn server that pins keys."
 REQ_SET_CAPTION :: "Set new key will replace the key of this profile. The connection will not work until the server accepts the new key."
 REQ_DISCARD_TEXT :: "The new key will be deleted, and the profile will keep its current key."
@@ -32,8 +32,8 @@ REQ_SET_SELF_SIGNED :: "Your current key will be deleted, and this profile will 
 REQ_SET_IMPORTED :: "Your current key will be deleted, and this profile will use the new key and the imported certificate. The connection will not work until the server accepts the new certificate. This cannot be undone."
 REQ_MISMATCH :: "This certificate does not match the key of the request."
 
-REQ_KEY_TYPES := [3]string{pf.KEY_ED25519, pf.KEY_P256, pf.KEY_MLDSA65}
-REQ_KEY_LABELS := [3]string{"Ed25519", "ECDSA P-256", "ML-DSA-65"}
+REQ_KEY_TYPES := [5]string{pf.KEY_MLDSA87, pf.KEY_MLDSA65, pf.KEY_MLDSA44, pf.KEY_ED25519, pf.KEY_P256}
+REQ_KEY_LABELS := [5]string{"ML-DSA-87", "ML-DSA-65", "ML-DSA-44", "Ed25519 (legacy)", "ECDSA P-256 (legacy)"}
 
 // What the GUI shows of an imported certificate. All of it is public.
 Cert_Read :: struct {

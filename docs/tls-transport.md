@@ -24,6 +24,7 @@ A remote uses the TLS transport when its protocol is `tls-client`, `tls4-client`
 | `remote HOST PORT tls-client` | Uses the TLS transport for this remote. `proto tls-client` sets it as the default. |
 | `tls-transport-sni NAME` | Sets the server name (SNI) of the outer TLS. The default is the host name of the remote. An IP address is an error. |
 | `tls-transport-strict` | Refuses the connection if the outer TLS does not end at the server. |
+| `tls-transport-pin sha256:BASE64 ...` | Keys of the outer certificate that also count as the server's, for a server with an outer certificate of its own. See [A server with its own outer certificate](#a-server-with-its-own-outer-certificate). |
 | `tls-transport-ws PATH` | Sends the stream in a WebSocket at this path. |
 | `tls-transport-hello default\|chrome` | Sets the ClientHello definition of the outer TLS. |
 | `http-proxy HOST PORT [AUTHFILE\|auto\|none] [none\|basic]` | Connects through an HTTP CONNECT proxy. |
@@ -53,7 +54,7 @@ A server listens for the TLS transport with `proto tls-server`, or with a `local
 | Option | Meaning |
 |---|---|
 | `proto tls-server` | Listens for the TLS transport. |
-| `tls-transport-cert FILE`, `tls-transport-key FILE` | The certificate (leaf first, then the chain) and key of the outer TLS. The default is `cert` and `key`. The key must be ECDSA or RSA. |
+| `tls-transport-cert FILE`, `tls-transport-key FILE` | The certificate (leaf first, then the chain) and key of the outer TLS. The default is `cert` and `key`. The key must be ECDSA or RSA, so a server with an ML-DSA `cert` needs these two options. |
 | `tls-transport-accept-tcp` | A `tls-server` listener also accepts raw OpenVPN TCP clients on the same port. |
 | `tls-transport-ws PATH` | Serves WebSocket clients at this path. |
 | `tls-transport-dev NAME` | The second tun device of a [mixed server](server.md#a-mixed-server). |
@@ -73,7 +74,7 @@ port 8443
 
 ## The strict check
 
-After the inner handshake, the client compares the key of the outer certificate with the key of the server. The `outer=` field of the status line shows the result:
+After the inner handshake, the client compares the key of the outer certificate with the key of the server and with the keys of `tls-transport-pin`. The `outer=` field of the status line shows the result:
 
 | State | Meaning |
 |---|---|
@@ -85,6 +86,24 @@ With `terminated`, the client logs a warning and the tunnel goes up. With `tls-t
 
 - Use `tls-transport-strict` when the path must be direct: an own port, a port redirect, or nginx `stream`.
 - Do not use it when a reverse proxy ends the TLS on purpose (nginx `http`, a CDN).
+
+### A server with its own outer certificate
+
+A firewall or proxy on the path can refuse an ML-DSA signature, so a server whose `cert` has an ML-DSA key uses a separate ECDSA or RSA certificate for the outer TLS (`tls-transport-cert` and `tls-transport-key`). The two keys then differ, and the client reports `terminated` on every connection, which also makes `tls-transport-strict` refuse every connection. Give the client the pin of the outer key with `tls-transport-pin`, and the check reports `direct` again. [noirconf](../noirconf/README.md) makes the outer certificate and puts the pin in its profiles for you.
+
+At start, the server logs the pin:
+
+```
+NOTE  outer TLS key: sha256:ju8wgA95QOG+1zsEu/eeT4PgCR28LXOR/+NHvcl5UI0= (for tls-transport-pin in the client profiles)
+```
+
+You can also get it from the certificate file and put `sha256:` in front of the result:
+
+```sh
+openssl x509 -in outer.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64
+```
+
+The option takes more than one pin, so a profile can hold the old and the new key while you replace the outer certificate.
 
 ## Sharing a port
 

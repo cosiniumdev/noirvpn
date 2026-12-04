@@ -1080,3 +1080,46 @@ test_server_auth_web :: proc(t: ^testing.T) {
 	expect_error(t, cfg.diags, S_FIRST_EXTRA_LINE + 2, "auth-web")
 	destroy(&cfg)
 }
+
+@(test)
+test_server_min_key_level :: proc(t: ^testing.T) {
+	cfg := load_server("")
+	if expect_clean(t, cfg.diags) {
+		testing.expect_value(t, cfg.server.min_key_level, Min_Key_Level.Any)
+	}
+	destroy(&cfg)
+
+	want := [?]struct {
+		word:  string,
+		level: Min_Key_Level,
+	}{{"any", .Any}, {"mldsa44", .Mldsa44}, {"mldsa65", .Mldsa65}, {"mldsa87", .Mldsa87}}
+	for w in want {
+		cfg = load_server(strings.concatenate({"min-key-level ", w.word, "\n"}, context.temp_allocator))
+		if expect_clean(t, cfg.diags) {
+			testing.expect_value(t, cfg.server.min_key_level, w.level)
+		}
+		destroy(&cfg)
+	}
+
+	// Names are exact: no ML-DSA-65 spelling, no ed25519, no empty value.
+	for bad in ([]string{"ML-DSA-65", "mldsa", "ed25519", "high", "mldsa65 mldsa87"}) {
+		cfg = load_server(strings.concatenate({"min-key-level ", bad, "\n"}, context.temp_allocator))
+		testing.expectf(t, diags_have_error(cfg.diags), "min-key-level %s must be refused", bad)
+		destroy(&cfg)
+	}
+	cfg = load_server("min-key-level\n")
+	testing.expect(t, diags_have_error(cfg.diags))
+	destroy(&cfg)
+
+	// Only a server checks the key of a client.
+	c := load_client("min-key-level mldsa65\n")
+	testing.expect(t, diags_have_error(c.diags))
+	destroy(&c)
+}
+
+@(test)
+test_pq_groups_constants :: proc(t: ^testing.T) {
+	// Both lists hold the two hybrid groups and nothing else.
+	testing.expect_value(t, PQ_GROUPS, "SecP384r1MLKEM1024:X25519MLKEM768")
+	testing.expect_value(t, PQ_GROUPS_PHONE, "X25519MLKEM768:SecP384r1MLKEM1024")
+}

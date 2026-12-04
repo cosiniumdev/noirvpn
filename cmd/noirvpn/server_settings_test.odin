@@ -208,3 +208,28 @@ test_server_password_only :: proc(t: ^testing.T) {
 	testing.expect(t, !s3.password_only)
 	testing.expect_value(t, s3.verify, ossl.Peer_Verify.Pinned)
 }
+
+@(test)
+test_server_groups_follow_pq_mode :: proc(t: ^testing.T) {
+	base := "mode server\nserver 10.8.0.0 255.255.255.0\ncert c.crt\nkey c.key\nca ca.crt\n"
+	Row :: struct {
+		extra: string,
+		want:  string,
+	}
+	rows := [?]Row {
+		{"", ""},
+		{"pq-mode prefer\n", ""},
+		{"pq-mode off\n", "X25519:P-256:P-384:P-521"},
+		{"pq-mode require\n", "SecP384r1MLKEM1024:X25519MLKEM768"},
+		{"pq-mode require\ntls-groups X25519MLKEM768\n", "X25519MLKEM768"},
+		{"tls-groups X25519:P-256\n", "X25519:P-256"},
+	}
+	for r in rows {
+		cfg := config.build(config.parse_text(strings.concatenate({base, r.extra}, context.temp_allocator), "test.conf"))
+		s: Server_Settings
+		_ = server_settings_load(&s, &cfg)
+		testing.expectf(t, s.groups == r.want, "%q: groups %q, want %q", r.extra, s.groups, r.want)
+		server_settings_destroy(&s)
+		config.destroy(&cfg)
+	}
+}

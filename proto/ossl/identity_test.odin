@@ -18,6 +18,18 @@ MLDSA_SERVER_CERT := #load("testdata/mldsa65_server.crt.pem")
 MLDSA_SERVER_KEY := #load("testdata/mldsa65_server.key.pem")
 @(private = "file")
 MLDSA_SERVER_SPKI := #load("testdata/mldsa65_server.spki.der")
+@(private = "file")
+MLDSA44_SERVER_CERT := #load("testdata/mldsa44_server.crt.pem")
+@(private = "file")
+MLDSA44_SERVER_KEY := #load("testdata/mldsa44_server.key.pem")
+@(private = "file")
+MLDSA44_SERVER_SPKI := #load("testdata/mldsa44_server.spki.der")
+@(private = "file")
+MLDSA87_SERVER_CERT := #load("testdata/mldsa87_server.crt.pem")
+@(private = "file")
+MLDSA87_SERVER_KEY := #load("testdata/mldsa87_server.key.pem")
+@(private = "file")
+MLDSA87_SERVER_SPKI := #load("testdata/mldsa87_server.spki.der")
 
 // The one key that a side accepts, and what it saw.
 @(private = "file")
@@ -96,6 +108,8 @@ check_kind :: proc(t: ^testing.T, kind: Identity_Kind) {
 
 	handshake_with(t, id, SERVER_CERT, SERVER_KEY, SERVER_SPKI)
 	handshake_with(t, id, MLDSA_SERVER_CERT, MLDSA_SERVER_KEY, MLDSA_SERVER_SPKI)
+	handshake_with(t, id, MLDSA44_SERVER_CERT, MLDSA44_SERVER_KEY, MLDSA44_SERVER_SPKI)
+	handshake_with(t, id, MLDSA87_SERVER_CERT, MLDSA87_SERVER_KEY, MLDSA87_SERVER_SPKI)
 }
 
 @(test)
@@ -106,6 +120,39 @@ identity_ed25519 :: proc(t: ^testing.T) {
 @(test)
 identity_mldsa65 :: proc(t: ^testing.T) {
 	check_kind(t, .Mldsa65)
+}
+
+@(test)
+identity_mldsa44 :: proc(t: ^testing.T) {
+	check_kind(t, .Mldsa44)
+}
+
+@(test)
+identity_mldsa87 :: proc(t: ^testing.T) {
+	check_kind(t, .Mldsa87)
+}
+
+// A generated key has the SubjectPublicKeyInfo size of its set (FIPS 204).
+@(test)
+identity_mldsa_spki_sizes :: proc(t: ^testing.T) {
+	want := [?]struct {
+		kind: Identity_Kind,
+		size: int,
+	}{{.Mldsa44, 1334}, {.Mldsa65, 1974}, {.Mldsa87, 2614}}
+	for w in want {
+		id, err := identity_generate(w.kind, "sizes")
+		defer identity_destroy(&id)
+		if !testing.expectf(t, err == .None, "%v: identity_generate: %v", w.kind, err) {
+			continue
+		}
+		x := first_cert(transmute([]u8)id.cert_pem)
+		if !testing.expectf(t, x != nil, "%v: certificate", w.kind) {
+			continue
+		}
+		buf: [SPKI_MAX]u8
+		testing.expect_value(t, len(spki_der(x, buf[:])), w.size)
+		X509_free(x)
+	}
 }
 
 // A server with a pin of another key refuses the generated identity.
@@ -150,6 +197,14 @@ identity_pin_of_cli_certificates :: proc(t: ^testing.T) {
 	testing.expect(t, ok && pin == sha256(MLDSA_SERVER_SPKI), "ML-DSA-65 pin")
 	k, kok := cert_identity_kind(MLDSA_SERVER_CERT)
 	testing.expect(t, kok && k == .Mldsa65, "ML-DSA-65 kind")
+	pin, ok = cert_spki_sha256(MLDSA44_SERVER_CERT)
+	testing.expect(t, ok && pin == sha256(MLDSA44_SERVER_SPKI), "ML-DSA-44 pin")
+	k, kok = cert_identity_kind(MLDSA44_SERVER_CERT)
+	testing.expect(t, kok && k == .Mldsa44, "ML-DSA-44 kind")
+	pin, ok = cert_spki_sha256(MLDSA87_SERVER_CERT)
+	testing.expect(t, ok && pin == sha256(MLDSA87_SERVER_SPKI), "ML-DSA-87 pin")
+	k, kok = cert_identity_kind(MLDSA87_SERVER_CERT)
+	testing.expect(t, kok && k == .Mldsa87, "ML-DSA-87 kind")
 	p256 := #load("testdata/p256_client.crt.pem")
 	_, kok = cert_identity_kind(p256)
 	testing.expect(t, !kok, "a P-256 key is neither kind")

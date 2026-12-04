@@ -14,8 +14,12 @@ when NOIR_CRYPTO == "openssl" {
 		switch kind {
 		case .Ed25519:
 			name = "ED25519"
+		case .Mldsa44:
+			name = "ML-DSA-44"
 		case .Mldsa65:
 			name = "ML-DSA-65"
+		case .Mldsa87:
+			name = "ML-DSA-87"
 		case .P256:
 			name = "EC"
 		}

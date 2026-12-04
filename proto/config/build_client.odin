@@ -30,6 +30,20 @@ handle_client :: proc(b: ^Build, d: ^Directive) -> bool {
 			return true
 		}
 		note_first(b, d)
+	case "tls-transport-pin":
+		for s in a {
+			pin, msg := parse_pin(s, context.temp_allocator)
+			if msg != "" {
+				berr(b, d, "%s", msg)
+				return true
+			}
+			if pin.kind != .Sha256 {
+				berr(b, d, "'%s' is the pin of an ML-DSA-65 key; the outer key is classical and its pin starts with sha256:", s)
+				return true
+			}
+			append(&b.transport_pins, pin.digest)
+		}
+		note_first(b, d)
 	case "tls-transport-sni":
 		if _, v4 := ipv4_parse(a[0]); v4 {
 			berr(b, d, "'%s' is an IP address, but the server name must be a host name (leave the option out to send no name)", a[0])
@@ -277,6 +291,16 @@ finish_client :: proc(b: ^Build) {
 		}
 		if !any_tls {
 			gerr(b, b.first["tls-transport-ws"], "tls-transport-ws needs proto tls-client")
+		}
+	}
+	cl.tls_transport_pins = b.transport_pins[:]
+	if "tls-transport-pin" in b.first {
+		any_tls := false
+		for conn in list {
+			any_tls ||= conn.tls
+		}
+		if !any_tls {
+			gerr(b, b.first["tls-transport-pin"], "tls-transport-pin needs proto tls-client")
 		}
 	}
 	if "tls-transport-hello" in b.first {

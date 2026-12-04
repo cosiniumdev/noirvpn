@@ -862,7 +862,11 @@ srv_auth_request :: proc(d: ^Srv, c: ^Conn) {
 	c.proofs = dec.proofs
 	srv_note_who(d, c, &dec, key, has_key)
 	if dec.kind == .Reject {
-		srv_refuse(d, c, dec.reject, "")
+		detail := ""
+		if dec.reject.reason == .Key_Level {
+			detail = server.key_type_text(key.key_type)
+		}
+		srv_refuse(d, c, dec.reject, detail)
 		return
 	}
 	if .Token in dec.proofs {

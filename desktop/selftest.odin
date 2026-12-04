@@ -1545,7 +1545,8 @@ selftest_create :: proc(app: ^App, failed: ^int, check: proc(name: string, ok: b
 	check("create: New profile opens the form", current_view(app) == .Create, failed)
 	e := &app.edit
 	f := &e.f
-	check("create: the defaults", ui.field_text(&f.port) == "1194" && f.transport == .Udp && f.key_type == .Ed25519 && f.pq == .Prefer && !f.advanced && e.created, failed)
+	check("create: the defaults", ui.field_text(&f.port) == "1194" && f.transport == .Udp && f.key_type == .Mldsa87 && f.pq == .Prefer && !f.advanced && e.created, failed)
+	check("create: key types in the order of the picker, legacy last", KEY_NAME[.Mldsa87] == "mldsa87" && KEY_NAME[.Mldsa65] == "mldsa65" && KEY_NAME[.Mldsa44] == "mldsa44" && KEY_NAME[.Ed25519] == "ed25519" && KEY_NAME[.P256] == "p256" && Key_Type(0) == .Mldsa87 && strings.has_suffix(KEY_LABEL[.Ed25519], "(legacy)") && strings.has_suffix(KEY_LABEL[.P256], "(legacy)") && !strings.contains(KEY_LABEL[.Mldsa87], "legacy"), failed)
 	transport_set(f, .Tls)
 	check("create: the port follows the transport", ui.field_text(&f.port) == "443", failed)
 	transport_set(f, .Udp)

@@ -574,11 +574,10 @@ srv_handle_app_data :: proc(s: ^Session, data: []u8, now: Time) {
 	// from the same one (a client that sent no certificate must send none again).
 	// Only a server that allows it (`client_cert_optional`) takes a client with no
 	// certificate.
-	spki, ok1 := ossl.tls_peer_spki_sha256(&ks.tls)
-	cert, ok2 := ossl.tls_peer_cert_sha256(&ks.tls)
+	peer, okp := ossl.tls_peer_key(&ks.tls)
 	proof := ossl.tls_peer_proof(&ks.tls)
 	has := ossl.tls_peer_has_cert(&ks.tls)
-	sent := has && ok1 && ok2
+	sent := has && okp
 	switch {
 	case !has && !sv.shared.cert_optional:
 		fail(s, .Tls, "the client sent no certificate")
@@ -590,10 +589,6 @@ srv_handle_app_data :: proc(s: ^Session, data: []u8, now: Time) {
 		// A certificate that no check vouched for is never an identity.
 		fail(s, .Tls, "the client certificate was not verified")
 		return
-	}
-	peer := ossl.Peer_Key {
-		spki_sha256 = spki,
-		cert_sha256 = cert,
 	}
 	same_peer := true
 	if ks.id == 0 {

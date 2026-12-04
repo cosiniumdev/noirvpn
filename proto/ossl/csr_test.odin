@@ -23,6 +23,10 @@ RSA_CLIENT_CERT := #load("testdata/rsa_client.crt.pem")
 @(private = "file")
 MLDSA_CLIENT_CERT := #load("testdata/mldsa65_client.crt.pem")
 @(private = "file")
+MLDSA44_CLIENT_CERT := #load("testdata/mldsa44_client.crt.pem")
+@(private = "file")
+MLDSA87_CLIENT_CERT := #load("testdata/mldsa87_client.crt.pem")
+@(private = "file")
 LEAF_CLIENT_CERT := #load("testdata/leaf_client.crt.pem")
 @(private = "file")
 CHAIN_CLIENT_CERT := #load("testdata/chain_client.crt.pem")
@@ -88,8 +92,12 @@ check_csr :: proc(t: ^testing.T, kind: Identity_Kind) {
 		testing.expect(t, contains_bytes(out, unhex("06 08 2a 86 48 ce 3d 04 03 02")), "ecdsa-with-SHA256")
 	case .Ed25519:
 		testing.expect(t, contains_bytes(out, unhex("30 05 06 03 2b 65 70")), "Ed25519 signature")
+	case .Mldsa44:
+		testing.expect(t, contains_bytes(out, unhex("06 09 60 86 48 01 65 03 04 03 11")), "ML-DSA-44 signature")
 	case .Mldsa65:
 		testing.expect(t, contains_bytes(out, unhex("06 09 60 86 48 01 65 03 04 03 12")), "ML-DSA-65 signature")
+	case .Mldsa87:
+		testing.expect(t, contains_bytes(out, unhex("06 09 60 86 48 01 65 03 04 03 13")), "ML-DSA-87 signature")
 	}
 }
 
@@ -97,7 +105,9 @@ check_csr :: proc(t: ^testing.T, kind: Identity_Kind) {
 test_csr_new :: proc(t: ^testing.T) {
 	check_csr(t, .Ed25519)
 	check_csr(t, .P256)
+	check_csr(t, .Mldsa44)
 	check_csr(t, .Mldsa65)
+	check_csr(t, .Mldsa87)
 	// Two calls create two keys.
 	a, _ := csr_new(.Ed25519, "x")
 	defer csr_destroy(&a)
@@ -126,7 +136,7 @@ test_identity_generate_p256 :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Error.None)
 	testing.expect_value(t, cert_key_kind(transmute([]u8)id.cert_pem), Key_Kind.Ec)
 	_, known := cert_identity_kind(transmute([]u8)id.cert_pem)
-	testing.expect(t, !known, "cert_identity_kind knows Ed25519 and ML-DSA-65 only")
+	testing.expect(t, !known, "cert_identity_kind knows Ed25519 and ML-DSA only")
 }
 
 @(test)
@@ -144,7 +154,9 @@ test_cert_read_generated :: proc(t: ^testing.T) {
 		}
 		want := [Identity_Kind]Pub_Key_Type {
 			.Ed25519 = .Ed25519,
+			.Mldsa44 = .Mldsa44,
 			.Mldsa65 = .Mldsa65,
+			.Mldsa87 = .Mldsa87,
 			.P256    = .P256,
 		}
 		testing.expect_value(t, info.key_type, want[kind])
@@ -201,7 +213,7 @@ test_cert_read_files :: proc(t: ^testing.T) {
 	types := [?]struct {
 		pem:  []u8,
 		want: Pub_Key_Type,
-	}{{P256_CLIENT_CERT, .P256}, {RSA_CLIENT_CERT, .Rsa}, {MLDSA_CLIENT_CERT, .Mldsa65}, {ED_CLIENT_CERT, .Ed25519}}
+	}{{P256_CLIENT_CERT, .P256}, {RSA_CLIENT_CERT, .Rsa}, {MLDSA_CLIENT_CERT, .Mldsa65}, {MLDSA44_CLIENT_CERT, .Mldsa44}, {MLDSA87_CLIENT_CERT, .Mldsa87}, {ED_CLIENT_CERT, .Ed25519}}
 	for c in types {
 		i, e := cert_read(c.pem)
 		testing.expect_value(t, e, Error.None)

@@ -347,6 +347,47 @@ test_tls_transport_hello :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_tls_transport_pin :: proc(t: ^testing.T) {
+	cfg := load_client("remote t.example 443 tls-client\ntls-transport-pin sha256:ipaYVOdPdvWZ32KM6uVEIMJJAebGwCzq0G9tJG4l/mM=\ntls-transport-pin sha256:I4UDSEEcqUusfLjR57X3h0FqIUJFEPO8AH8hdMfQ7/I=\n")
+	if expect_clean(t, cfg.diags) {
+		testing.expect_value(t, len(cfg.client.tls_transport_pins), 2)
+		if len(cfg.client.tls_transport_pins) == 2 {
+			testing.expect_value(t, cfg.client.tls_transport_pins[0][0], u8(138))
+			testing.expect_value(t, cfg.client.tls_transport_pins[1][0], u8(35))
+		}
+	}
+	destroy(&cfg)
+	// Several pins on one line.
+	cfg = load_client("remote t.example 443 tls-client\ntls-transport-pin sha256:ipaYVOdPdvWZ32KM6uVEIMJJAebGwCzq0G9tJG4l/mM= sha256:I4UDSEEcqUusfLjR57X3h0FqIUJFEPO8AH8hdMfQ7/I=\n")
+	if expect_clean(t, cfg.diags) {
+		testing.expect_value(t, len(cfg.client.tls_transport_pins), 2)
+	}
+	destroy(&cfg)
+	cfg = load_client("remote t.example 443 tls-client\n")
+	testing.expect_value(t, len(cfg.client.tls_transport_pins), 0)
+	destroy(&cfg)
+	// Not a tls remote, a bad pin, an ML-DSA-65 pin, no argument, a server.
+	cfg = load_client("remote t.example 443 tcp-client\ntls-transport-pin sha256:ipaYVOdPdvWZ32KM6uVEIMJJAebGwCzq0G9tJG4l/mM=\n")
+	expect_error(t, cfg.diags, 0, "tls-transport-pin needs proto tls-client")
+	destroy(&cfg)
+	cfg = load_client("remote t.example 443 tls-client\ntls-transport-pin sha256:Zm9v\n")
+	expect_error(t, cfg.diags, 0, "decodes to 3 bytes")
+	destroy(&cfg)
+	cfg = load_client("remote t.example 443 tls-client\ntls-transport-pin AB:CD\n")
+	expect_error(t, cfg.diags, 0, "unknown pin type")
+	destroy(&cfg)
+	cfg = load_client("remote t.example 443 tls-client\ntls-transport-pin mldsa65-sha256:ipaYVOdPdvWZ32KM6uVEIMJJAebGwCzq0G9tJG4l/mM=\n")
+	expect_error(t, cfg.diags, 0, "the outer key is classical")
+	destroy(&cfg)
+	cfg = load_client("remote t.example 443 tls-client\ntls-transport-pin\n")
+	expect_error(t, cfg.diags, 0, "needs at least 1 argument")
+	destroy(&cfg)
+	cfg = load_server("tls-transport-pin sha256:ipaYVOdPdvWZ32KM6uVEIMJJAebGwCzq0G9tJG4l/mM=\n")
+	expect_error(t, cfg.diags, 0, "applies to clients only")
+	destroy(&cfg)
+}
+
+@(test)
 test_tls_transport_ws :: proc(t: ^testing.T) {
 	cfg := load_client("remote t.example 443 tls-client\ntls-transport-ws /vpn\n")
 	if expect_clean(t, cfg.diags) {

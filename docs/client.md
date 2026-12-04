@@ -174,7 +174,9 @@ Some servers sign you in through a web page, for example a single sign-on page. 
 |---|---|
 | `prefer` (default) | The hybrid group `X25519MLKEM768` first, then the classical groups. |
 | `off` | `X25519:P-256:P-384:P-521`. |
-| `require` | `X25519MLKEM768` only. The connection fails if the server cannot use it. |
+| `require` | The two hybrid groups only: `SecP384r1MLKEM1024:X25519MLKEM768`. A phone lists them as `X25519MLKEM768:SecP384r1MLKEM1024`. The connection fails if the server cannot use either. |
+
+When both ends list both hybrid groups, the first group of the client is used and the handshake needs no extra round trip. A server and a desktop list the 1024-bit group first. A phone lists the 768 group first, which is cheaper. An end with a single group forces it and adds one round trip.
 
 `tls-groups` wins over `pq-mode`. `pq-mode` also sets the groups of the outer TLS of a `tls-client` remote.
 

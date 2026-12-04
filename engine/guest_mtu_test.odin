@@ -3,6 +3,7 @@
 
 package engine
 
+import "core:strings"
 import "core:testing"
 import "noir:client"
 import "noir:proto/config"
@@ -165,6 +166,35 @@ test_guest_mtu_settings_check :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expectf(t, found == (ask != .Guest), "ask %v: tun-mtu error %v", ask, found)
+		settings_destroy(&s)
+		config.destroy(&cfg)
+	}
+}
+
+// `pq-mode require` lists both hybrid groups. A desktop lists the 1024 group
+// first, a phone (a guest) the other one.
+@(test)
+test_client_groups_follow_pq_mode :: proc(t: ^testing.T) {
+	base := "client\nremote vpn.example 1194 udp\nca /nonexistent/ca.crt\n"
+	Row :: struct {
+		extra: string,
+		ask:   Key_Ask,
+		want:  string,
+	}
+	rows := [?]Row {
+		{"", .Profile, ""},
+		{"pq-mode prefer\n", .Guest, ""},
+		{"pq-mode off\n", .Profile, "X25519:P-256:P-384:P-521"},
+		{"pq-mode require\n", .Profile, "SecP384r1MLKEM1024:X25519MLKEM768"},
+		{"pq-mode require\n", .Never, "SecP384r1MLKEM1024:X25519MLKEM768"},
+		{"pq-mode require\n", .Guest, "X25519MLKEM768:SecP384r1MLKEM1024"},
+		{"pq-mode require\ntls-groups SecP384r1MLKEM1024\n", .Guest, "SecP384r1MLKEM1024"},
+	}
+	for r in rows {
+		cfg := config.build(config.parse_text(strings.concatenate({base, r.extra}, context.temp_allocator), "test.conf"))
+		s: Settings
+		_ = settings_load(&s, &cfg, r.ask)
+		testing.expectf(t, s.groups == r.want, "%q (%v): groups %q, want %q", r.extra, r.ask, s.groups, r.want)
 		settings_destroy(&s)
 		config.destroy(&cfg)
 	}

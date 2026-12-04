@@ -121,7 +121,7 @@ openssl x509 -in alice.crt -noout -pubkey | openssl pkey -pubin -outform DER \
     | openssl dgst -sha256 -binary | base64 -w0
 ```
 
-A pin with the prefix `mldsa65-sha256:` is the hash of an ML-DSA-65 public key.
+A pin with the prefix `mldsa65-sha256:` is the hash of an ML-DSA-65 public key. The plain `sha256:` prefix is valid for every key type, including ML-DSA-44 and ML-DSA-87.
 
 #### File format
 
@@ -159,6 +159,23 @@ Rules:
 | `either` | A pin, else a chain. This is the mode of `ca` with `peer-keys` and no `peer-keys-mode`. |
 
 A key marked `disabled` is refused in every mode, also with a good certificate.
+
+### Minimum key level
+
+`min-key-level` sets the lowest key that a client certificate may have. The check covers the key of the client certificate, whether a pin or a chain let the client in.
+
+| Value | Accepted client keys |
+|---|---|
+| `any` (default) | Every key type, the legacy ones too. |
+| `mldsa44` | ML-DSA-44, ML-DSA-65 and ML-DSA-87. |
+| `mldsa65` | ML-DSA-65 and ML-DSA-87. |
+| `mldsa87` | ML-DSA-87. |
+
+Every other key (Ed25519, ECDSA P-256, RSA) is refused when the value is not `any`. The log names the key type. The client only sees `authentication failed`, as for any other refusal. A login with only a user name and a password has no certificate and is not checked.
+
+```conf
+min-key-level mldsa65
+```
 
 ```conf
 ca /etc/noirvpn/ca.crt
