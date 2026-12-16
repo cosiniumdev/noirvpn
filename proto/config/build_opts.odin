@@ -214,6 +214,17 @@ handle_common :: proc(b: ^Build, d: ^Directive) -> bool {
 	case "dco-socket":
 		c.dco_socket = a[0]
 		note_first(b, d)
+	case "data-format":
+		switch a[0] {
+		case "auto":
+			c.data_format = .Auto
+		case "fips":
+			c.data_format = .Fips
+		case:
+			berr(b, d, "must be auto or fips, not '%s'", a[0])
+			return true
+		}
+		note_first(b, d)
 	case "disable-dco":
 		b.disable_dco = true
 		note_first(b, d)
@@ -227,6 +238,17 @@ handle_common :: proc(b: ^Build, d: ^Directive) -> bool {
 			c.tls.pq_mode = .Require
 		case:
 			berr(b, d, "must be off, prefer or require, not '%s'", a[0])
+			return true
+		}
+		note_first(b, d)
+	case "pq-level":
+		switch a[0] {
+		case "default":
+			c.tls.pq_level = .Default
+		case "secure":
+			c.tls.pq_level = .Secure
+		case:
+			berr(b, d, "must be default or secure, not '%s'", a[0])
 			return true
 		}
 		note_first(b, d)
@@ -439,6 +461,11 @@ parse_bus_endpoint :: proc(b: ^Build, d: ^Directive) -> (e: Bus_Endpoint) {
 	}
 	e.state = .Custom
 	e.path = a[0]
+	// The bus connects local processes only (ipc://, Unix domain sockets).
+	if strings.contains(e.path, "://") && !strings.has_prefix(e.path, "ipc://") {
+		berr(b, d, "the bus is local only: give a socket path or ipc://PATH, not '%s'", e.path)
+		return {}
+	}
 	i := 1
 	for i < len(a) {
 		if i + 1 >= len(a) {

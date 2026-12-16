@@ -8,6 +8,7 @@ import "core:testing"
 import "noir:client"
 import "noir:proto/config"
 import "noir:proto/mss"
+import "noir:proto/ossl"
 import "noir:proto/push"
 
 @(private = "file")
@@ -197,5 +198,36 @@ test_client_groups_follow_pq_mode :: proc(t: ^testing.T) {
 		testing.expectf(t, s.groups == r.want, "%q (%v): groups %q, want %q", r.extra, r.ask, s.groups, r.want)
 		settings_destroy(&s)
 		config.destroy(&cfg)
+	}
+}
+
+// `pq-level secure`: every certificate of ours and of the CA file has an ML-DSA-87 key.
+@(test)
+test_pq_secure_certificate_check :: proc(t: ^testing.T) {
+	strong, e1 := ossl.identity_generate(.Mldsa87, "a")
+	weak, e2 := ossl.identity_generate(.Mldsa65, "b")
+	defer ossl.identity_destroy(&strong)
+	defer ossl.identity_destroy(&weak)
+	testing.expect(t, e1 == .None && e2 == .None)
+	both := strings.concatenate({strong.cert_pem, weak.cert_pem}, context.temp_allocator)
+	Row :: struct {
+		cert, ca: string,
+		want:     int,
+	}
+	for r in ([]Row {
+			{strong.cert_pem, strong.cert_pem, 0},
+			{strong.cert_pem, "", 0},
+			{weak.cert_pem, strong.cert_pem, 1},
+			{strong.cert_pem, both, 1},
+			{both, weak.cert_pem, 2},
+			{"no certificate", "", 1},
+		}) {
+		errors: [dynamic]string
+		pq_secure_problems(&errors, transmute([]u8)r.cert, transmute([]u8)r.ca)
+		testing.expect_value(t, len(errors), r.want)
+		for e in errors {
+			delete(e)
+		}
+		delete(errors)
 	}
 }

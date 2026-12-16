@@ -3,6 +3,7 @@
 
 package ossl
 
+import "core:log"
 import "core:testing"
 
 @(private = "file")
@@ -88,6 +89,9 @@ hmac_cases :: proc() -> [17]Hmac_Case {
 @(test)
 hmac_one_shot_vectors :: proc(t: ^testing.T) {
 	for c in hmac_cases() {
+		if short_hmac_key_in_fips(c.key) {
+			continue
+		}
 		out: [SHA512_LEN]u8
 		n := hmac_size(c.alg)
 		testing.expect(t, hmac(c.alg, c.key, c.data, out[:n]))
@@ -100,6 +104,9 @@ hmac_ctx_vectors_and_reuse :: proc(t: ^testing.T) {
 	// One context signs all messages of its key, one after another, and
 	// takes the data in pieces.
 	for c in hmac_cases() {
+		if short_hmac_key_in_fips(c.key) {
+			continue
+		}
 		h: Hmac_Ctx
 		testing.expect_value(t, hmac_ctx_init(&h, c.alg, c.key), Error.None)
 		defer hmac_ctx_destroy(&h)
@@ -117,7 +124,7 @@ hmac_ctx_vectors_and_reuse :: proc(t: ^testing.T) {
 
 	// Different messages, one context.
 	h: Hmac_Ctx
-	key := transmute([]u8)string("Jefe")
+	key := transmute([]u8)string("Jefe, a longer key")
 	testing.expect_value(t, hmac_ctx_init(&h, .SHA256, key), Error.None)
 	defer hmac_ctx_destroy(&h)
 	for msg in ([]string{"what do ya want for nothing?", "", "something else", "what do ya want for nothing?"}) {
@@ -167,6 +174,9 @@ digest_vectors :: proc(t: ^testing.T) {
 // RFC 5869, test case 1 (extract, then expand), and test case 3 (empty salt and info).
 @(test)
 hkdf_rfc5869_vectors :: proc(t: ^testing.T) {
+	if short_hmac_key_in_fips(make([]u8, 13, context.temp_allocator)) {
+		return
+	}
 	ikm := fill(22, 0x0b)
 	salt := unhex("000102030405060708090a0b0c")
 	info := unhex("f0f1f2f3f4f5f6f7f8f9")
@@ -220,4 +230,15 @@ hkdf_multi_block :: proc(t: ^testing.T) {
 	prk: [SHA256_LEN]u8
 	testing.expect(t, hkdf_expand(.SHA256, prk[:], nil, big[:255 * SHA256_LEN]))
 	testing.expect(t, !hkdf_expand(.SHA256, prk[:], nil, big))
+}
+
+// FIPS mode: the FIPS provider refuses an HMAC key below 112 bits (14 bytes),
+// so a vector with such a key is skipped, and the log says so.
+@(private = "file")
+short_hmac_key_in_fips :: proc(key: []u8, loc := #caller_location) -> bool {
+	if fips_mode() && len(key) < 14 {
+		log.warnf("skipped in FIPS mode: an HMAC key of %d bytes is below the 112 bits of the FIPS provider (%v)", len(key), loc)
+		return true
+	}
+	return false
 }

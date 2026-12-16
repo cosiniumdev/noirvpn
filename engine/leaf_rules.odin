@@ -9,9 +9,9 @@ import "noir:proto/config"
 import "noir:proto/ossl"
 
 // Peer certificate rules in the control channel TLS: `remote-cert-tls`,
-// `remote-cert-ku`, `remote-cert-eku`, `verify-x509-name`, and the limits
-// `tls-version-min` and `tls-version-max`. A client checks the server cert, a
-// server checks client certs. The TLS library applies them in its verify path
+// `remote-cert-ku`, `remote-cert-eku`, `verify-x509-name`, `client-cert-match`
+// (a server only), and the limits `tls-version-min` and `tls-version-max`. A
+// client checks the server cert, a server checks client certs. The TLS library applies them in its verify path
 // (ossl/leaf.odin). The outer TLS of the `tls` transport has no certificate
 // check, so none of this applies there.
 
@@ -39,13 +39,48 @@ leaf_rules_of :: proc(t: ^config.Tls_Config) -> (r: ossl.Leaf_Rules) {
 		}
 		r.name = strings.clone(x.name)
 	}
+	if len(t.client_cert_match) > 0 {
+		r.match = make([]ossl.Match_Rule, len(t.client_cert_match))
+		for m, i in t.client_cert_match {
+			r.match[i] = ossl.Match_Rule {
+				field = match_field_of(m.field),
+				type  = .Domain if m.type == .Domain else .Exact,
+				value = strings.clone(m.value),
+			}
+		}
+	}
 	return
 }
 
 leaf_rules_free :: proc(r: ^ossl.Leaf_Rules) {
 	delete(r.eku)
 	delete(r.name)
+	for m in r.match {
+		delete(m.value)
+	}
+	delete(r.match)
 	r^ = {}
+}
+
+@(private = "file")
+match_field_of :: proc(f: config.Match_Field) -> ossl.Match_Field {
+	switch f {
+	case .Cn:
+		return .Cn
+	case .Ou:
+		return .Ou
+	case .O:
+		return .O
+	case .San_Dns:
+		return .San_Dns
+	case .San_Email:
+		return .San_Email
+	case .San_Upn:
+		return .San_Upn
+	case .San_Uri:
+		return .San_Uri
+	}
+	return .Cn
 }
 
 // The TLS version range of the config (`.Any`: the library floor of 1.2, and no cap).

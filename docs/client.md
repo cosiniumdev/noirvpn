@@ -64,6 +64,7 @@ With `--config FILE` and a missing FILE, `noirvpn` creates the file from the sam
 | 6 | `connect-retry-max` or `resolv-retry` is used up. |
 | 7 | The tunnel is up, but the addresses, the routes or the MTU could not be set. |
 | 8 | The `inactive` or `session-timeout` limit was reached. |
+| 78 | FIPS mode is required, but a start check failed, see [FIPS mode](fips.md). |
 
 Do not let a service manager restart the client on 1, 2 and 4: the same config fails again.
 
@@ -164,7 +165,7 @@ Some servers sign you in through a web page, for example a single sign-on page. 
 
 - Ciphers are AEAD only: `AES-256-GCM`, `AES-128-GCM` and `CHACHA20-POLY1305`. The default is `data-ciphers AES-256-GCM:CHACHA20-POLY1305`. `cipher` is ignored, and a cipher that is not AEAD is an error.
 - Compression is removed. `compress` and `comp-lzo` are errors.
-- The server chooses the packet format. With OpenVPN 2.7 and noirvpn servers it is `epoch`. With OpenVPN 2.6 it is `baseline`.
+- The server chooses the packet format. With OpenVPN 2.7 and noirvpn servers it is `epoch`. With OpenVPN 2.6 it is `baseline`. With `pq-level secure` it is `epoch-sha384` or `baseline`. In [FIPS mode](fips.md) it is always `epoch-fips`.
 
 ### Post-quantum key exchange
 
@@ -191,6 +192,30 @@ With `prefer`, a server that takes only a classical group gives a warning. After
 A noirvpn server logs the same line for each client when it connects, with the key type of the client certificate in place of the server key. `noirvpnctl peers` shows whether each session uses a post-quantum key exchange in its `PQ` column.
 
 The key exchange and the server key protect against different things. A post-quantum key exchange keeps recorded traffic safe from a future quantum computer, and that is what `pq-mode` controls. The server key protects the login itself: only an ML-DSA key resists a quantum attacker who tries to act as the server. A `peer-fingerprint` pins the server certificate, whatever its key type is.
+
+### The strict level (`pq-level secure`)
+
+`pq-level secure` is one line that puts every layer of the tunnel at the highest post-quantum level. Use it on both ends:
+
+```
+pq-level secure
+```
+
+| Layer | What it allows |
+|---|---|
+| TLS | TLS 1.3 with `TLS_AES_256_GCM_SHA384`. |
+| Key exchange | `SecP384r1MLKEM1024`. |
+| Certificates | ML-DSA-87 keys, for the server, the client and the CA. |
+| Data cipher | `AES-256-GCM`. |
+| Data keys | SHA-384. The packet format is `epoch-sha384`. |
+
+- You do not need `pq-mode`, `tls-groups`, `data-ciphers` or `min-key-level` with it. A line that rules out one of these values, such as `pq-mode off`, is an error.
+- The connection fails if the other end cannot meet the TLS, key exchange, certificate or cipher rows.
+- `epoch-sha384` needs noirvpn on both ends with `pq-level secure` on the client. Every other connection uses the `baseline` format, which takes its keys directly from the SHA-384 key export of TLS. The `epoch` format of OpenVPN 2.7 uses SHA-256, so it is never used.
+- A client with another key type sends no certificate, so the server logs `peer did not return a certificate`.
+- A login with only a user name and a password still works. The client then has no certificate to check.
+
+The level uses the algorithms of CNSA 2.0, but it is no claim of CNSA 2.0 compliance: the key exchange is a hybrid with P-384, key pins and `tls-crypt` use SHA-256, and compliance also needs a validated crypto library.
 
 ## Blocking IPv6 (`block-ipv6`)
 
@@ -480,7 +505,7 @@ On macOS, noirvpn is a client only and uses the userspace data path. It creates 
 | DNS | Plain DNS only. Each `dhcp-option DOMAIN` is a search domain. |
 | `fragment`, `shaper`, `tls-verify` | Rejected. |
 | Platforms | Linux; Windows and macOS as a client only. The Windows options of OpenVPN (`allow-nonadmin`, `win-sys`, ...) are rejected. |
-| New options | `client-service`, `datapath`, `dco-socket`, `workers`, `pq-mode`, `bus-*`, `stats-interval`, `tls-transport-*`, `allow-inbound`, `forward`. |
+| New options | `client-service`, `datapath`, `data-format`, `dco-socket`, `workers`, `pq-mode`, `pq-level`, `bus-*`, `stats-interval`, `tls-transport-*`, `allow-inbound`, `forward`. |
 
 [options.md](options.md) lists every option that noirvpn refuses, with the reason and the replacement.
 

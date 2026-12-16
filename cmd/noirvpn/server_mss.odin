@@ -64,20 +64,21 @@ srv_log_mss :: proc(d: ^Srv) {
 	// Sessions in this process may negotiate the epoch format, and so may the clients of
 	// a backend with epoch keys.
 	epoch := !d.dco.on || srv_dco_epoch(d)
+	fips := d.cfg.data_format == .Fips
 	mtu := server_tun_mtu(d.cfg)
 	both := udp && tcp
 	// The kernel driver cannot clamp: its clients get no clamp (the tls clients of a
 	// mixed server run here and keep theirs).
 	kernel := d.dco.on && d.dco.kind == .Kernel
 	if udp {
-		text := srv_mss_text(d.cfg.link.mssfix, mtu, false, epoch)
+		text := srv_mss_text(d.cfg.link.mssfix, mtu, false, epoch, fips)
 		if kernel && text != "off" {
 			text = MSS_NOT_APPLIED
 		}
 		logf(.Info, "TCP MSS clamp%s: %s", " (udp)" if both else "", text)
 	}
 	if tcp {
-		text := srv_mss_text(d.cfg.link.mssfix, mtu, true, epoch)
+		text := srv_mss_text(d.cfg.link.mssfix, mtu, true, epoch, fips)
 		if kernel && text != "off" {
 			text = MSS_NOT_APPLIED
 		}

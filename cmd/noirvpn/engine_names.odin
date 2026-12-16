@@ -60,6 +60,15 @@ cred_set :: engine.cred_set
 cred_wipe :: engine.cred_wipe
 cred_wipe_password :: engine.cred_wipe_password
 
+// blocked.odin
+Blocked_State :: engine.Blocked_State
+Tls_Prep :: engine.Tls_Prep
+blocked_destroy :: engine.blocked_destroy
+blocked_init :: engine.blocked_init
+blocked_log_start :: engine.blocked_log_start
+blocked_poll :: engine.blocked_poll
+revocation_server_config :: engine.revocation_server_config
+
 // crl.odin
 Crl_Stat :: engine.Crl_Stat
 Crl_State :: engine.Crl_State
@@ -206,6 +215,7 @@ keys_unlock :: engine.keys_unlock
 // leaf_rules.odin
 leaf_rules_free :: engine.leaf_rules_free
 leaf_rules_of :: engine.leaf_rules_of
+pq_secure_problems :: engine.pq_secure_problems
 leaf_rules_problems :: engine.leaf_rules_problems
 tls_range_of :: engine.tls_range_of
 

@@ -53,11 +53,13 @@ outer_alpn_follows_the_hello_profile :: proc(t: ^testing.T) {
 
 @(test)
 outer_client_ctx_takes_the_profile :: proc(t: ^testing.T) {
-	ctx, err := outer_client_ctx("X25519", .Chrome)
+	// FIPS mode refuses a list of X25519 alone (no approved group).
+	g := "secp384r1" if ossl.fips_mode() else "X25519"
+	ctx, err := outer_client_ctx(g, .Chrome)
 	testing.expect_value(t, err, ossl.Error.None)
 	testing.expect_value(t, ctx.hello, ossl.Hello_Profile.Chrome)
 	ossl.tls_ctx_destroy(&ctx)
-	ctx, err = outer_client_ctx("X25519")
+	ctx, err = outer_client_ctx(g)
 	testing.expect_value(t, err, ossl.Error.None)
 	testing.expect_value(t, ctx.hello, ossl.Hello_Profile.Default)
 	ossl.tls_ctx_destroy(&ctx)

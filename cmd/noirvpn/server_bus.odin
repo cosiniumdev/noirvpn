@@ -638,6 +638,10 @@ srv_op_peer_kick :: proc(d: ^Srv, req: ^bus.Request) {
 		return
 	}
 
+	// A kick often follows a change of crl-verify or blocked-serials. Load the
+	// lists now, so the next TLS session of a kicked client meets the new lists.
+	srv_revocation_poll(d)
+
 	targets := make([dynamic]^Conn, context.temp_allocator)
 	switch {
 	case by_cert:
@@ -821,6 +825,17 @@ srv_reload :: proc(d: ^Srv) {
 	srv_peers_apply(d, t)
 }
 
+// Looks at the files of `crl-verify` and `blocked-serials` now, with no wait of a
+// second since the last look. Each returns true if its list changed. This runs on
+// the thread of the event loop, which also runs the TLS handshakes. It changes
+// the lists of the daemon only: a TLS context takes the new list when the next
+// TLS session starts (`tls_prepare`).
+srv_revocation_poll :: proc(d: ^Srv) -> (crl_changed, blocked_changed: bool) {
+	crl_changed = crl_poll(&d.set.crl, true)
+	blocked_changed = blocked_poll(&d.set.blocked, true)
+	return
+}
+
 srv_op_daemon_reload :: proc(d: ^Srv, req: ^bus.Request) {
 	if srv_busy_stopping(d, req) {
 		return
@@ -860,8 +875,12 @@ srv_op_daemon_reload :: proc(d: ^Srv, req: ^bus.Request) {
 			append(&reloaded, "peer-passwords")
 		}
 	}
-	if crl_poll(&d.set.crl, true) {
+	crl_changed, blocked_changed := srv_revocation_poll(d)
+	if crl_changed {
 		append(&reloaded, "crl-verify")
+	}
+	if blocked_changed {
+		append(&reloaded, "blocked-serials")
 	}
 	for name in plan.ignored {
 		logf(.Notice, "reload: %s changed, so a restart is needed", name)

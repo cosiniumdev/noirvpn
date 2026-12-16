@@ -37,6 +37,8 @@ KEY_TYPES = {
 # The key of the CA and the server certificate, and of each new client certificate.
 DEFAULT_KEY_TYPE = "mldsa87"
 DEFAULT_CLIENT_KEY_TYPE = "mldsa65"
+# The only key type that pq-level secure accepts, for the CA, the server and the clients.
+PQ_SECURE_KEY_TYPE = "mldsa87"
 # Types that exist for stock OpenVPN clients and for client apps that are not updated yet.
 LEGACY_KEY_TYPES = ("ed25519", "ec-p256", "rsa-3072")
 
@@ -132,6 +134,17 @@ def pin_from_pem(text):
     label = "CERTIFICATE" if kind == "cert" else "PUBLIC KEY"
     block = first_pem_block(text, label).encode()
     return pin_from_spki_der(_pubkey_der_from_pem(block, kind))
+
+
+def is_pq_secure_key(pem):
+    """True when the certificate, public key or certificate request has an ML-DSA-87 key."""
+    if CSR_BLOCK.search(pem):
+        pub = openssl(["req", "-noout", "-pubkey"], input=CSR_BLOCK.search(pem).group(0).encode() + b"\n")
+    elif classify_pem(pem) == "cert":
+        pub = openssl(["x509", "-noout", "-pubkey"], input=first_pem_block(pem, "CERTIFICATE").encode())
+    else:
+        pub = first_pem_block(pem, "PUBLIC KEY").encode()
+    return openssl(["pkey", "-pubin", "-noout", "-text"], input=pub).startswith(b"ML-DSA-87 ")
 
 
 CSR_MAX = 20000

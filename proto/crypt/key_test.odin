@@ -37,7 +37,7 @@ roundtrip_all_ciphers_and_formats :: proc(t: ^testing.T) {
 			}
 			defer data_key_destroy(&client)
 			defer data_key_destroy(&server)
-			headroom := packet_overhead(format) - (EPOCH_TAILROOM if format == .Epoch else 0)
+			headroom, _ := packet_room(format)
 			for size in sizes {
 				pt := payload(size, u8(size))
 				// Out of place, client to server.
@@ -101,7 +101,8 @@ bytes_same :: proc(a, b: []u8) -> bool {
 @(test)
 packet_layout_is_as_specified :: proc(t: ^testing.T) {
 	// Baseline: header, packet id, tag, ciphertext. Epoch: header, epoch,
-	// counter, ciphertext, tag.
+	// counter, ciphertext, tag. FIPS: header, epoch, counter (8 bytes, random
+	// start, step 1), ciphertext, tag.
 	for format in keys.Format {
 		client, server, ok := make_pair(t, format, .AES_256_GCM, 5)
 		if !ok {
@@ -114,18 +115,28 @@ packet_layout_is_as_specified :: proc(t: ^testing.T) {
 		n, _ := data_key_seal(&client, 0x010203, pt, pkt)
 		testing.expect_value(t, pkt[0], 0x48 | 5)
 		expect_bytes(t, pkt[1:4], []u8{1, 2, 3}, "peer id")
-		if format == .Baseline {
+		first: u64
+		switch format {
+		case .Baseline:
 			testing.expect_value(t, n, 24 + 40)
 			expect_bytes(t, pkt[4:8], []u8{0, 0, 0, 1}, "packet id")
-		} else {
+		case .Epoch:
 			testing.expect_value(t, n, 12 + 40 + 16)
 			expect_bytes(t, pkt[4:12], []u8{0, 1, 0, 0, 0, 0, 0, 1}, "epoch 1, counter 1")
+		case .Fips:
+			testing.expect_value(t, n, 14 + 40 + 16)
+			expect_bytes(t, pkt[4:6], []u8{0, 1}, "epoch 1")
+			_, first, _ = fips_peek(pkt[:n])
 		}
-		_, _ = data_key_seal(&client, 0x010203, pt, pkt)
-		if format == .Baseline {
+		n, _ = data_key_seal(&client, 0x010203, pt, pkt)
+		switch format {
+		case .Baseline:
 			expect_bytes(t, pkt[4:8], []u8{0, 0, 0, 2}, "second packet id")
-		} else {
+		case .Epoch:
 			expect_bytes(t, pkt[4:12], []u8{0, 1, 0, 0, 0, 0, 0, 2}, "second counter")
+		case .Fips:
+			_, second, _ := fips_peek(pkt[:n])
+			testing.expect_value(t, second, first + 1)
 		}
 	}
 }

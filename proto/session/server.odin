@@ -154,6 +154,11 @@ Server_Config :: struct {
 	crl_pem:          []u8,
 	revoked_check:    ossl.Revoked_Check,
 	revoked_user:     rawptr,
+	// The block list of the client certificates (see `ossl.Tls_Config`): `block_list`
+	// turns it on, `blocked` is the first list (the context copies it).
+	block_list:       bool,
+	blocked:          []ossl.Serial_Key,
+	blocked_revision: u64,
 	// Checks on the client certificates and the TLS version range (see `Config`).
 	leaf_rules:       ossl.Leaf_Rules,
 		// A client may send no certificate (`ossl.Tls_Config.client_cert_optional`).
@@ -164,6 +169,7 @@ Server_Config :: struct {
 	tls_max:          ossl.Tls_Version,
 	tls_prepare:      Tls_Prepare,
 	tls_prepare_user: rawptr,
+	tls_admit:        Tls_Admit, // see `Config.tls_admit`
 
 		// ---- negotiation ----
 		// `data-ciphers`, in order of preference. Default: AES-256-GCM,
@@ -173,8 +179,18 @@ Server_Config :: struct {
 		// `dyn-tls-crypt`, `aead-epoch`. `tls-ekm` is always on. `aead-epoch` goes
 		// to a client that announced IV_PROTO bit 10 (every cipher we run is AEAD,
 		// every client has a peer id). Each session decides itself: an older client
-		// keeps the baseline format.
+		// keeps the baseline format. `aead-epoch-sha384` is on by default too and
+		// wins for a client that announced it (a noirvpn client with `pq_secure`).
 	flags:            push.Protocol_Flags,
+		// As `Config.pq_secure`. Clients without the SHA-384 key chain get the
+		// baseline format.
+	pq_secure:        bool,
+	// FIPS mode (or `data-format fips`): the only epoch flag is
+	// `aead-epoch-fips`, and a client without it is refused with the reason
+	// (`push.NCP_FAIL_MISSING_FIPS_FORMAT`). Needs the user-space data path.
+	fips_format:      bool,
+	// As `Config.fips_tls`.
+	fips_tls:         bool,
 	// The tun MTU in the key-method options string (default 1500) and the
 	// `tun-mtu` pushed to clients that sent IV_MTU (0: push none).
 	tun_mtu:          int,
@@ -227,7 +243,7 @@ Server_Config :: struct {
 	// Replaces the AEAD usage limit (tests only).
 	limit_override:   u64,
 	// The data channel of every peer is owned by a service (`Config.ext_data`).
-	// `aead-epoch` is pushed only when the owner has epoch keys (`ext_epoch`).
+	// An epoch flag is pushed only when the owner has epoch keys (`ext_epoch`).
 	ext_data:         bool,
 	ext_epoch:        bool,
 }
@@ -274,8 +290,11 @@ Server_Shared :: struct {
 	ciphers:        [MAX_CIPHERS]push.Cipher,
 	ciphers_n:      int,
 	flags:          push.Protocol_Flags,
-	// `aead-epoch` is among the flags unless the data channel is an owner's.
-	epoch_flag:     bool,
+	// The epoch flags of the config. They are in `flags` unless the data channel
+	// belongs to an owner without epoch keys.
+	epoch_flags:    push.Protocol_Flags,
+	// `Server_Config.fips_format`.
+	require_fips:   bool,
 	push_tun_mtu:   int,
 	ping:           int,
 	ping_restart:   int,
@@ -346,11 +365,23 @@ server_shared_init :: proc(sh: ^Server_Shared, cfg: ^Server_Config, now: Time, a
 		}
 	}
 	sh.ciphers_n = n
-	sh.flags = cfg.flags if cfg.flags != {} else push.Protocol_Flags{.Cc_Exit, .Dyn_Tls_Crypt, .Aead_Epoch}
+	sh.flags = cfg.flags if cfg.flags != {} else push.Protocol_Flags{.Cc_Exit, .Dyn_Tls_Crypt} + push.EPOCH_FLAGS
 	sh.flags -= {.Tls_Ekm}
-	sh.epoch_flag = .Aead_Epoch in sh.flags
-	if cfg.ext_data && !cfg.ext_epoch {
+	if cfg.pq_secure {
 		sh.flags -= {.Aead_Epoch}
+	}
+	if cfg.fips_format {
+		sh.flags -= push.EPOCH_FLAGS
+		sh.flags += {.Aead_Epoch_Fips}
+		sh.require_fips = true
+	}
+	sh.epoch_flags = sh.flags & push.EPOCH_FLAGS
+	if cfg.ext_data && !cfg.ext_epoch {
+		sh.flags -= push.EPOCH_FLAGS
+	}
+	if cfg.ext_data {
+		// An owner outside the process has no FIPS format.
+		sh.flags -= {.Aead_Epoch_Fips}
 	}
 
 	// The template of every session's `Config`.
@@ -373,6 +404,7 @@ server_shared_init :: proc(sh: ^Server_Shared, cfg: ^Server_Config, now: Time, a
 	c.ext_epoch = cfg.ext_data && cfg.ext_epoch
 	c.tls_prepare = cfg.tls_prepare
 	c.tls_prepare_user = cfg.tls_prepare_user
+	c.tls_admit = cfg.tls_admit
 	c.random = sh.random
 	c.random_user = sh.random_user
 	if c.max_frame < 2048 || c.max_frame > wire.MAX_FRAME_LEN {
@@ -474,10 +506,19 @@ server_tls_setup :: proc(sh: ^Server_Shared, cfg: ^Server_Config) -> Error {
 
 		client_cert_optional = cfg.client_cert_optional,
 	}
+	if cfg.fips_tls {
+		tls_fips(&tc)
+	}
+	if cfg.pq_secure {
+		tls_pq_secure(&tc)
+	}
 	if cfg.verify == .Chain || cfg.verify == .Pin_Or_Chain {
 		tc.crl_pem = cfg.crl_pem
 		tc.revoked_check = cfg.revoked_check
 		tc.revoked_user = cfg.revoked_user
+		tc.block_list = cfg.block_list
+		tc.blocked = cfg.blocked
+		tc.blocked_revision = cfg.blocked_revision
 	}
 	if cfg.verify == .Pin_Or_Chain {
 		if cfg.pin_lookup == nil {
@@ -536,9 +577,12 @@ server_shared_set_ext_data :: proc(sh: ^Server_Shared, ext: bool, ext_epoch := f
 	sh.cfg.ext_data = ext
 	sh.cfg.ext_epoch = ext && ext_epoch
 	if ext && !ext_epoch {
-		sh.flags -= {.Aead_Epoch}
-	} else if sh.epoch_flag {
-		sh.flags += {.Aead_Epoch}
+		sh.flags -= push.EPOCH_FLAGS
+	} else {
+		sh.flags += sh.epoch_flags
+	}
+	if ext {
+		sh.flags -= {.Aead_Epoch_Fips}
 	}
 }
 

@@ -164,7 +164,7 @@ Conn :: struct {
 	idsrc:      server.Identity_Source,
 	mss4:       int, // the IPv4 TCP MSS to clamp SYNs to (mssfix.odin); 0: no clamp
 	cipher:     push.Cipher,
-	data_format: string, // "baseline" or "epoch" (the aead-epoch flag of this session)
+	data_format: string, // `session_data_format_name`
 	// State.
 	up:         bool,
 	in_pump:    bool,
@@ -682,9 +682,12 @@ conn_on_event :: proc(d: ^Srv, c: ^Conn, ev: ^session.Event) {
 		logf(.Info, "client %s sent its exit notice", conn_label(c))
 		conn_unregister(d, c)
 	case .Auth_Failed:
-		// We refused the login (`srv_refuse` counted and logged it).
+		// We refused the login. `srv_refuse` counted and logged it; a refusal
+		// of the session itself (data channel negotiation) is logged here.
 		if c.end == .None {
 			c.end = .Refused
+			d.stats.refused += 1
+			logf(.Notice, "login of %s refused: %s", conn_label(c), session.event_text(ev))
 		}
 	case .Closed:
 		if c.end == .None {
@@ -710,6 +713,10 @@ conn_on_event :: proc(d: ^Srv, c: ^Conn, ev: ^session.Event) {
 		if !c.up && !c.named {
 			d.stats.hs_failed += 1
 			logf(.Notice, "handshake with %s failed: %s", conn_label(c), text)
+			srv_ev_handshake_failed(d, c, text, ev.reason)
+		} else if !c.up && (ev.reason == .Cert_Revoked || ev.reason == .Crl_Failed) {
+			// The login passed, and the second look at the certificate when the
+			// session was admitted refused it.
 			srv_ev_handshake_failed(d, c, text, ev.reason)
 		}
 		conn_unregister(d, c)
@@ -958,6 +965,11 @@ srv_login :: proc(d: ^Srv, c: ^Conn, dec: ^server.Decision, extra: string) -> (r
 		ir := server.reject_make(.Internal)
 		srv_refuse(d, c, ir, "")
 		return ir, ""
+	}
+	if session.session_state(&c.s) == .Failed {
+		// The accept made the session look at the certificate again, and a list
+		// now refuses it. The Failed event ends the conn.
+		return {}, ""
 	}
 	if conn_in_service(d, c) && !srv_dco_peer(d, c) {
 		// The login was accepted, so the client is not told no: the session

@@ -289,6 +289,9 @@ test_vectors_push_replies :: proc(t: ^testing.T) {
 			}
 		}
 		want_cipher := push.Cipher.Chacha20_Poly1305 if vec_str(expect, "cipher") == "CHACHA20-POLY1305" else push.Cipher.Aes_256_Gcm
+		if skip_cipher(want_cipher) {
+			continue
+		}
 		// Variant 0 is the reply as captured. Variant 1 (only with aead-epoch)
 		// is the same text without that flag: the rest must still be taken.
 		for variant in 0 ..< (2 if epoch else 1) {
@@ -416,6 +419,9 @@ test_vectors_data_channel :: proc(t: ^testing.T) {
 			cipher = .Aes_128_Gcm
 		case "CHACHA20-POLY1305":
 			cipher = .Chacha20_Poly1305
+		}
+		if skip_cipher(cipher) {
+			continue
 		}
 		export := unhex(vec_str(vec_obj(o, "exporter"), "output_hex"))
 		m := sim_new({mode = .Tls_Crypt})

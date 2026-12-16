@@ -19,7 +19,10 @@ import "noir:proto/ossl"
 
 // What a worker owns for the send direction of one key (or one epoch key).
 Tx_State :: struct {
-	last_id: u64, // packet id (baseline) or counter (epoch) of the last packet sent; 0 = none yet
+	// Packet id (baseline) or counter (epoch) of the last packet sent; 0 = none
+	// yet. FIPS format: the number of packets sent with the epoch key (the
+	// counter itself is in the AES-GCM context).
+	last_id: u64,
 	usage:   keys.Usage, // blocks and highest id of the current key
 }
 
@@ -46,6 +49,9 @@ Key_Options :: struct {
 	limit_override: u64,
 	// Replay window size in bits (0: 64). See `replay_init`.
 	replay_bits:    int,
+	// FIPS format: packets of one epoch key before the sender moves to the next
+	// epoch (0: FIPS_EPOCH_PACKETS). For tests. A higher value is ignored.
+	epoch_packets:  u64,
 }
 
 // --- Send direction ---
@@ -61,6 +67,7 @@ Tx_Key :: struct {
 	pkts, bytes: u64, // everything sent with this key id, all epochs
 	advances:    u64, // epoch format: how often the send epoch moved (by limit, by the peer, or by `tx_follow_epoch`)
 	chain:       keys.Epoch_Key, // epoch format: the send chain, at the current send epoch
+	epoch_pkts:  u64, // FIPS format: packets of one epoch key
 }
 
 // Sets up the send side of key `key_id` from `m` (`Key_Material.send`).
@@ -75,13 +82,36 @@ tx_init :: proc(tx: ^Tx_Key, format: keys.Format, cipher: ossl.Aead_Cipher, key_
 	case .Baseline:
 		err = key_ctx_init_baseline(&tx.ctx, cipher, m.key[:m.key_len], m.iv[:], .Seal)
 	case .Epoch:
-		if kerr := keys.epoch_send_init(&tx.chain, m.e1[:], m.key_len); kerr != .None {
+		if kerr := keys.epoch_send_init(&tx.chain, keys.epoch_root(m), m.key_len); kerr != .None {
+			return key_error(kerr)
+		}
+		err = tx_epoch_ctx(tx)
+	case .Fips:
+		if !fips_material_ok(cipher, m) {
+			return .Bad_Argument
+		}
+		tx.epoch_pkts = fips_epoch_packets(opts)
+		if kerr := keys.epoch_send_init(&tx.chain, keys.epoch_root(m), m.key_len, kbkdf = true); kerr != .None {
 			return key_error(kerr)
 		}
 		err = tx_epoch_ctx(tx)
 	}
 	tx.usable = err == .None
 	return err
+}
+
+// The FIPS format has AES-256-GCM and the KBKDF chain only.
+@(private)
+fips_material_ok :: proc "contextless" (cipher: ossl.Aead_Cipher, m: ^keys.Dir_Material) -> bool {
+	return cipher == .AES_256_GCM && m.key_len == 32 && m.hash == .Kbkdf_Sha384
+}
+
+@(private)
+fips_epoch_packets :: proc "contextless" (opts: Key_Options) -> u64 {
+	if opts.epoch_packets != 0 && opts.epoch_packets < FIPS_EPOCH_PACKETS {
+		return opts.epoch_packets
+	}
+	return FIPS_EPOCH_PACKETS
 }
 
 // Frees the AEAD context and wipes the key bytes.
@@ -99,7 +129,12 @@ tx_epoch_ctx :: proc "contextless" (tx: ^Tx_Key) -> Error {
 	context = runtime.default_context()
 	key_ctx_destroy(&tx.ctx)
 	c := &tx.chain
-	err := key_ctx_init_epoch(&tx.ctx, tx.cipher, c.key[:c.key_len], c.iv[:], .Seal)
+	err: Error
+	if tx.format == .Fips {
+		err = key_ctx_init_fips(&tx.ctx, c.key[:c.key_len], c.iv[:keys.FIPS_SALT_LEN], .Seal)
+	} else {
+		err = key_ctx_init_epoch(&tx.ctx, tx.cipher, c.key[:c.key_len], c.iv[:], .Seal)
+	}
 	// The context has the key now; the chain needs only E.
 	mem.zero_explicit(&c.key, size_of(c.key))
 	return err
@@ -112,6 +147,8 @@ key_error :: proc "contextless" (e: keys.Error) -> Error {
 		return .None
 	case .Bad_Argument:
 		return .Bad_Argument
+	case .Not_Approved:
+		return .Not_Approved
 	}
 	return .Crypto
 }
@@ -135,7 +172,7 @@ tx_set_epoch :: proc "contextless" (tx: ^Tx_Key, to: u16) -> Error {
 
 // The send epoch (0 in the baseline format).
 tx_epoch :: proc "contextless" (tx: ^Tx_Key) -> u16 {
-	if tx.format == .Epoch {
+	if keys.format_has_epochs(tx.format) {
 		return tx.chain.epoch
 	}
 	return 0
@@ -145,7 +182,7 @@ tx_epoch :: proc "contextless" (tx: ^Tx_Key) -> u16 {
 // send epoch is never lower than the receive epoch.
 // No-op if the send epoch is already `e` or higher.
 tx_follow_epoch :: proc "contextless" (tx: ^Tx_Key, e: u16) -> Error {
-	if tx.format != .Epoch || e <= tx.chain.epoch {
+	if !keys.format_has_epochs(tx.format) || e <= tx.chain.epoch {
 		return .None
 	}
 	return tx_set_epoch(tx, e)
@@ -155,7 +192,7 @@ tx_follow_epoch :: proc "contextless" (tx: ^Tx_Key, e: u16) -> Error {
 // `tx_seal` does this by itself. `Data_Key` calls it for rule 2. No-op at
 // epoch 65535.
 tx_next_epoch :: proc "contextless" (tx: ^Tx_Key) -> Error {
-	if tx.format != .Epoch || tx.chain.epoch == keys.EPOCH_MAX {
+	if !keys.format_has_epochs(tx.format) || tx.chain.epoch == keys.EPOCH_MAX {
 		return .None
 	}
 	return tx_set_epoch(tx, tx.chain.epoch + 1)
@@ -195,6 +232,27 @@ tx_seal :: proc "contextless" (tx: ^Tx_Key, peer_id: u32, plain: []u8, out: []u8
 			return 0, .Packet_Id_Exhausted
 		}
 		n, err = epoch_seal(&tx.ctx, tx.key_id, peer_id, tx.chain.epoch, id, plain, out)
+	case .Fips:
+		// Rules 1 and 2 of 6.9.4: packets of the epoch key, or the usage limit.
+		if tx.chain.epoch < keys.EPOCH_MAX &&
+		   (tx.st.last_id >= tx.epoch_pkts || keys.usage_reached(tx.limit, tx.st.usage)) {
+			if err = tx_set_epoch(tx, tx.chain.epoch + 1); err != .None {
+				return 0, err
+			}
+		}
+		id = tx.st.last_id + 1
+		if id > tx.epoch_pkts {
+			return 0, .Packet_Id_Exhausted
+		}
+		n, _, err = fips_seal(&tx.ctx, tx.key_id, peer_id, tx.chain.epoch, plain, out)
+		if err == .Crypto {
+			tx.usable = false // the counter of the context may have moved
+		}
+		// After the first packet of each epoch key: the provider must say approved.
+		if err == .None && id == 1 && !indicator_ok(&tx.ctx) {
+			tx.usable = false
+			return 0, .Not_Approved
+		}
 	}
 	if err != .None {
 		return 0, err
@@ -267,10 +325,14 @@ rx_init :: proc(rx: ^Rx_Key, format: keys.Format, cipher: ossl.Aead_Cipher, key_
 		rx.body = b
 		rx.usable = true
 		return .None
-	case .Epoch:
+	case .Epoch, .Fips:
+		fips := format == .Fips
+		if fips && !fips_material_ok(cipher, m) {
+			return .Bad_Argument
+		}
 		rx.body = Epoch_Rx{}
 		er := &rx.body.(Epoch_Rx)
-		change, kerr := keys.epoch_recv_init(&er.chain, m.e1[:], m.key_len)
+		change, kerr := keys.epoch_recv_init(&er.chain, keys.epoch_root(m), m.key_len, kbkdf = fips)
 		if kerr != .None {
 			return key_error(kerr)
 		}
@@ -317,7 +379,12 @@ rx_epoch_apply :: proc "contextless" (rx: ^Rx_Key, er: ^Epoch_Rx, change: keys.E
 		sl := &er.slot[i]
 		sl.st = {}
 		replay_init(&sl.st.replay, rx.replay_bits)
-		err := key_ctx_init_epoch(&sl.ctx, rx.cipher, k.key[:k.key_len], k.iv[:], .Open)
+		err: Error
+		if rx.format == .Fips {
+			err = key_ctx_init_fips(&sl.ctx, k.key[:k.key_len], k.iv[:keys.FIPS_SALT_LEN], .Open)
+		} else {
+			err = key_ctx_init_epoch(&sl.ctx, rx.cipher, k.key[:k.key_len], k.iv[:], .Open)
+		}
 		mem.zero_explicit(&k.key, size_of(k.key)) // the context has it now
 		if err != .None {
 			return err
@@ -375,14 +442,22 @@ rx_open :: proc "contextless" (rx: ^Rx_Key, pkt, out: []u8) -> (res: Open_Result
 		return {n = n, peer_id = hdr.peer_id, id = u64(pid)}, .None
 
 	case Epoch_Rx:
-		if len(pkt) < EPOCH_HEADROOM + EPOCH_TAILROOM {
+		fips := rx.format == .Fips
+		head, tail := packet_room(rx.format)
+		if len(pkt) < head + tail {
 			return {}, .Too_Short
 		}
 		hdr := get_header(pkt) or_return
 		if hdr.key_id != rx.key_id {
 			return {}, .Wrong_Key_Id
 		}
-		epoch, counter, _ := epoch_peek(pkt)
+		epoch: u16
+		counter: u64
+		if fips {
+			epoch, counter, _ = fips_peek(pkt)
+		} else {
+			epoch, counter, _ = epoch_peek(pkt)
+		}
 		// The packet of the current epoch is the usual case: it takes the current
 		// slot at once.
 		idx, class := b.chain.current, keys.Epoch_Class.Current
@@ -396,17 +471,32 @@ rx_open :: proc "contextless" (rx: ^Rx_Key, pkt, out: []u8) -> (res: Open_Result
 		if sl.st.usage.tag_fail > keys.TAG_FAIL_REFUSE {
 			return {}, .Key_Disabled
 		}
-		if counter == 0 {
+		if counter == 0 && !fips {
 			return {}, .Bad_Packet_Id // the epoch is not 0: the lookup above refused that
 		}
-		n, oerr := epoch_open_checked(&sl.ctx, pkt, out)
+		n: int
+		oerr: Error
+		if fips {
+			n, oerr = fips_open_checked(&sl.ctx, pkt, out)
+		} else {
+			n, oerr = epoch_open_checked(&sl.ctx, pkt, out)
+		}
 		if oerr != .None {
 			if oerr == .Bad_Tag {
 				sl.st.usage.tag_fail += 1
 			}
 			return {}, oerr
 		}
-		if !replay_accept(&sl.st.replay, counter) {
+		if fips {
+			if !ctr_accept(&sl.st.replay, counter) {
+				return {}, .Replay
+			}
+			// The first packet of each epoch key: the provider must say approved.
+			if sl.st.usage.pid == 0 && !indicator_ok(&sl.ctx) {
+				rx.usable = false
+				return {}, .Not_Approved
+			}
+		} else if !replay_accept(&sl.st.replay, counter) {
 			return {}, .Replay
 		}
 		res = {
@@ -430,7 +520,8 @@ rx_open :: proc "contextless" (rx: ^Rx_Key, pkt, out: []u8) -> (res: Open_Result
 			res.epoch_advanced = true
 			rx.advances += 1
 		}
-		keys.usage_count(&sl.st.usage, counter, n)
+		// The FIPS counter is random: its usage counts the packets instead.
+		keys.usage_count(&sl.st.usage, sl.st.usage.pid + 1 if fips else counter, n)
 		rx.pkts += 1
 		rx.bytes += u64(n)
 		return res, .None
@@ -486,7 +577,7 @@ data_key_destroy :: proc "contextless" (dk: ^Data_Key) {
 // and receive epochs are equal and the receive key is at its usage limit (or had
 // too many failed tag checks), move to the next epoch. The peer moves too.
 data_key_seal :: proc "contextless" (dk: ^Data_Key, peer_id: u32, plain: []u8, out: []u8) -> (n: int, err: Error) {
-	if dk.tx.format == .Epoch && dk.tx.usable && dk.rx.usable {
+	if keys.format_has_epochs(dk.tx.format) && dk.tx.usable && dk.rx.usable {
 		if tx_epoch(&dk.tx) == rx_epoch(&dk.rx) {
 			u := rx_usage(&dk.rx)
 			if keys.usage_reached(dk.rx.limit, u) || u.tag_fail > keys.TAG_FAIL_REKEY {

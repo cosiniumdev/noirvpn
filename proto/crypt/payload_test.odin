@@ -102,7 +102,7 @@ ping_and_exit_through_the_data_path :: proc(t: ^testing.T) {
 		oh := packet_overhead(format)
 		// Build the plaintext in place, where the payload goes, and seal it there.
 		pkt := make([]u8, 32 + oh, context.temp_allocator)
-		headroom := EPOCH_HEADROOM if format == .Epoch else BASELINE_HEADROOM
+		headroom, _ := packet_room(format)
 		ping, _ := build_ping(pkt[headroom:])
 		n, err := data_key_seal(&client, 5, ping, pkt)
 		testing.expect_value(t, err, Error.None)

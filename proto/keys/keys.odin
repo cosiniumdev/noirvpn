@@ -17,11 +17,13 @@
 // Call it when the key is dropped.
 package keys
 
-// Which of the two data packet formats a connection uses. It is fixed for the
-// whole connection by the `aead-epoch` protocol flag.
+// Which data packet format a connection uses. It is fixed for the whole
+// connection by the epoch protocol flag (`aead-epoch`, `aead-epoch-sha384`,
+// `aead-epoch-fips`), or by no such flag.
 Format :: enum u8 {
 	Baseline, // packet id (u32) and tag before the ciphertext
-	Epoch, // epoch and counter, tag after the ciphertext
+	Epoch, // epoch and counter (u48), tag after the ciphertext
+	Fips, // epoch and a counter (u64) that the AES-GCM context makes, tag after the ciphertext
 }
 
 // The name of a format, for logs and the control bus.
@@ -31,8 +33,15 @@ format_name :: proc "contextless" (f: Format) -> string {
 		return "baseline"
 	case .Epoch:
 		return "epoch"
+	case .Fips:
+		return "epoch-fips"
 	}
 	return "?"
+}
+
+// Does the format use the epoch key chain (Epoch and Fips)?
+format_has_epochs :: #force_inline proc "contextless" (f: Format) -> bool {
+	return f != .Baseline
 }
 
 Error :: enum {
@@ -52,6 +61,8 @@ Error :: enum {
 	Bad_Epoch,
 	// Key id above 7.
 	Bad_Key_Id,
+	// FIPS mode: the provider did not mark the key derivation as approved.
+	Not_Approved,
 	// The slot of this key id is already in use.
 	Key_Id_In_Use,
 }

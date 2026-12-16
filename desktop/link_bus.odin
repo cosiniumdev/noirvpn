@@ -11,6 +11,7 @@ package main
 // event; link_poll takes them there. Transport is package bus (Unix sockets,
 // Windows named pipes).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:mem"
 import "core:slice"
@@ -404,6 +405,8 @@ events_main :: proc(b: ^Bus_Impl) {
 	}
 	defer bus.unsubscribe(&sub)
 	for !sync.atomic_load(&b.ev_stop) {
+		// Free the temporary memory of each pass; what subscribe holds stays.
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		ev, e := bus.next_event(&sub, EVENT_POLL)
 		switch e {
 		case .None:

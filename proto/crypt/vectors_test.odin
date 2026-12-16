@@ -20,6 +20,7 @@ import "noir:proto/wire"
 Counts :: struct {
 	opened:   int,
 	resealed: int,
+	skipped:  int, // FIPS mode: packets of a ChaCha20 case
 }
 
 @(private = "file")
@@ -53,6 +54,10 @@ check_case :: proc(t: ^testing.T, cs: json.Object, counts: ^Counts) {
 	format := format_from_name(jstr(cs, "format"))
 	cipher, cipher_ok := cipher_from_name(jstr(cs, "cipher"))
 	testing.expectf(t, cipher_ok, "%s: unknown cipher", cell)
+	if skip_cipher(cipher) {
+		counts.skipped += 6
+		return
+	}
 	export := unhex(jstr(jobj(cs, "exporter"), "output_hex"))
 
 	cm, cerr := keys.derive_material(export, .Client, cipher)
@@ -190,8 +195,8 @@ decrypt_captured_data_channel :: proc(t: ^testing.T) {
 	// 6 cases (3 baseline from 2.6.23, 3 epoch from 2.7.7), 6 packets each.
 	testing.expect_value(t, baseline_cases, 3)
 	testing.expect_value(t, epoch_cases, 3)
-	testing.expect_value(t, counts.opened, 36)
-	testing.expect_value(t, counts.resealed, 36)
+	testing.expect_value(t, counts.opened + counts.skipped, 36)
+	testing.expect_value(t, counts.resealed + counts.skipped, 36)
 	for c in ossl.Aead_Cipher {
 		testing.expectf(t, ciphers[c], "no captured case for %v", c)
 	}

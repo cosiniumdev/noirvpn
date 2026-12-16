@@ -4,6 +4,7 @@ import unittest
 
 import helpers
 import optforms
+import ovpnconf
 import store
 import views
 
@@ -345,6 +346,11 @@ class KeyTypeSelectTest(unittest.TestCase):
         self.assertIn(">Ed25519 (legacy)<", h)
         self.assertIn(">EC P-256 (legacy)<", h)
 
+    def test_pq_secure_has_no_choice(self):
+        h = views.key_type_select("mldsa65", "ed25519", True)
+        self.assertIn("ML-DSA-87", h)
+        self.assertNotIn("<select", h)
+
     def test_current_values_are_selected(self):
         h = views.key_type_select("ed25519", "ec-p256")
         self.assertIn('<option value="ed25519" selected>', h)
@@ -434,3 +440,162 @@ class CertFieldTest(unittest.TestCase):
         h = views.field_html(self.OPT, {"cert": [["/etc/x/server.crt"]]})
         self.assertNotIn("infobtn", h)
         self.assertIn('<label class="frow">', h)
+
+
+class MatchEditorTest(unittest.TestCase):
+    """The rule editor of client-cert-match on the form."""
+
+    def setUp(self):
+        self.options = optforms.load_options()
+        self.opts = optforms.all_options(self.options)
+
+    def editor(self, lines=None):
+        values = optforms.defaults("srv", "/etc/x")
+        if lines is not None:
+            values["client-cert-match"] = lines
+        h = views.option_fields(self.options, values)
+        start = h.index('<div class="field matchbox"')
+        return h[start:h.index("</template></div>", start) + len("</template></div>")]
+
+    @staticmethod
+    def posted(html):
+        """What a browser would post for the rows in the editor (not the template)."""
+        html = re.sub(r"<template.*?</template>", "", html, flags=re.S)
+        form = {}
+        for sel in re.finditer(r'<select name="([^"]+)">(.*?)</select>', html, re.S):
+            chosen = re.search(r'<option value="([^"]*)" selected', sel.group(2))
+            first = re.search(r'<option value="([^"]*)"', sel.group(2))
+            form[sel.group(1)] = (chosen or first).group(1)
+        for m in re.finditer(r'<input (?:type="hidden" )?name="([^"]+)" value="([^"]*)"', html):
+            form[m.group(1)] = (m.group(2).replace("&quot;", '"').replace("&lt;", "<")
+                                .replace("&gt;", ">").replace("&amp;", "&"))
+        return form
+
+    def test_empty_config_has_one_blank_row_and_the_buttons(self):
+        h = self.editor()
+        self.assertEqual(h.count('class="matchrow"'), 1 + 1)  # the blank row and the template
+        self.assertIn('<input type="hidden" name="v.match" value="1">', h)
+        self.assertIn('name="v.match.0.field"', h)
+        self.assertIn('name="v.match.0.type"', h)
+        self.assertIn('name="v.match.0.value" value=""', h)
+        self.assertIn('data-act="match-add">Add rule</button>', h)
+        self.assertIn('data-act="match-remove">Remove</button>', h)
+        self.assertIn("Client certificate rules", h)
+        self.assertIn("<code>client-cert-match</code>", h)
+        self.assertNotIn('name="o.client-cert-match"', h)
+        self.assertIn('href="/help#client-rules"', h)
+
+    def test_dropdowns(self):
+        h = self.editor()
+        row = h[h.index('name="v.match.0.field"'):h.index("</template>")]
+        for f, text in optforms.MATCH_FIELDS:
+            self.assertIn('<option value="%s"%s>%s</option>' % (f, " selected" if f == "cn" else "", text), row)
+        self.assertIn('<option value="exact" selected>equals</option>', row)
+        self.assertIn('<option value="domain">is in the domain</option>', row)
+
+    def test_template_has_a_row_with_a_number_to_replace(self):
+        h = self.editor([["cn", "exact", "Ann"]])
+        tpl = h[h.index("<template"):]
+        self.assertIn('data-n="__N__"', tpl)
+        self.assertIn('name="v.match.__N__.field"', tpl)
+        self.assertIn('name="v.match.__N__.type"', tpl)
+        self.assertIn('name="v.match.__N__.value" value=""', tpl)
+        self.assertNotIn("Ann", tpl)
+        # nothing in the template is posted: it is not in the page outside the template element
+        self.assertEqual(re.sub(r"<template.*?</template>", "", h, flags=re.S).count("__N__"), 0)
+
+    def test_rows_of_the_config_come_first_in_order(self):
+        lines = [["ou", "exact", "Staff"], ["san-dns", "domain", "vpn.example.com"], ["cn", "exact", "Ann Lee"]]
+        h = self.editor(lines)
+        body = re.sub(r"<template.*?</template>", "", h, flags=re.S)
+        self.assertEqual(body.count('class="matchrow"'), 4)  # three rules and the blank row
+        pos = [body.index('name="v.match.%d.field"' % n) for n in range(4)]
+        self.assertEqual(pos, sorted(pos))
+        self.assertIn('<option value="ou" selected>', body)
+        self.assertIn('<option value="san-dns" selected>', body)
+        self.assertIn('value="vpn.example.com"', body)
+        self.assertIn('<option value="domain" selected>is in the domain</option>', body)
+        self.assertIn('name="v.match.1.value" value="vpn.example.com"', body)
+        self.assertIn('name="v.match.2.value" value="Ann Lee"', body)
+        self.assertIn('name="v.match.3.value" value=""', body)
+
+    def test_exact_only_fields_have_no_domain_choice(self):
+        h = self.editor([["ou", "exact", "Staff"], ["cn", "exact", "x"]])
+        row0 = h[h.index('name="v.match.0.type"'):h.index('name="v.match.0.value"')]
+        row1 = h[h.index('name="v.match.1.type"'):h.index('name="v.match.1.value"')]
+        self.assertIn('<option value="domain" disabled>', row0)
+        self.assertNotIn("disabled", row1)
+
+    def test_posting_the_page_gives_the_same_lines(self):
+        lines = [["ou", "exact", "Sales Dept"], ["san-dns", "domain", "vpn.example.com"],
+                 ["san-email", "exact", 'a"b<c>&d'], ["cn", "exact", "#hash"]]
+        form = self.posted(self.editor(lines))
+        self.assertEqual(form["v.match"], "1")
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertEqual(e, [])
+        self.assertEqual(v["client-cert-match"], lines)
+        text = "".join(ovpnconf.format_line("client-cert-match", a) + "\n" for a in lines)
+        cfg = ovpnconf.Config.parse(text)
+        optforms.apply_values(cfg, v, self.opts)
+        self.assertEqual(cfg.render(), text)
+
+    def test_posting_an_empty_page_changes_nothing(self):
+        form = self.posted(self.editor())
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertEqual((v, e), ({}, []))
+
+    def test_odd_lines_are_shown_and_refused_when_posted(self):
+        lines = [["dns", "exact", "x"], ["cn", "prefix", "y"], ["cn", "exact"], ["a", "b", "c", "d"], []]
+        h = self.editor(lines)
+        body = re.sub(r"<template.*?</template>", "", h, flags=re.S)
+        self.assertIn('<option value="dns" selected>dns</option>', body)
+        self.assertIn('<option value="prefix" selected>prefix</option>', body)
+        self.assertIn('name="v.match.2.raw" value="cn exact"', body)
+        self.assertIn('name="v.match.3.raw" value="a b c d"', body)
+        self.assertIn('name="v.match.4.raw" value=""', body)
+        self.assertEqual(body.count("matchraw"), 3)
+        self.assertIn("Change it, or remove it.", body)
+        v, e = optforms.parse_form(self.posted(h), self.opts)
+        self.assertEqual(len(e), 4)  # four lines are refused; the empty raw row is a cleared line
+
+    def test_the_page_has_no_inline_script_or_handler(self):
+        h = views.option_fields(self.options, {"client-cert-match": [["cn", "exact", "x"]]})
+        self.assertNotIn("<script", h.lower())
+        self.assertNotRegex(h, r"\son[a-z]+\s*=")
+        self.assertNotIn("style=", h)
+        self.assertNotIn("javascript:", h.lower())
+        full = views.config_form_html("srv", self.options, {"client-cert-match": [["cn", "exact", "x"]]}, [], [], "")
+        self.assertNotRegex(full, r"\son[a-z]+\s*=")
+        self.assertNotIn("<script", full.lower())
+
+    def test_value_is_escaped(self):
+        h = self.editor([["cn", "exact", '"><script>alert(1)</script>']])
+        self.assertNotIn("<script>", h)
+        self.assertIn("&quot;&gt;&lt;script&gt;", h)
+
+    def test_the_editor_is_in_the_identity_tab_next_to_the_name_rule(self):
+        h = views.option_fields(self.options, optforms.defaults("srv", "/etc/x"))
+        panel = h[h.index('id="panel-identity"'):h.index('id="panel-tls"')]
+        self.assertIn('name="o.blocked-serials"', panel)
+        self.assertIn("<code>blocked-serials</code>", panel)
+        self.assertIn("Blocked certificate serials", panel)
+        self.assertIn('class="field matchbox"', panel)
+
+    def test_blocked_serials_shows_its_value(self):
+        h = views.option_fields(self.options, {"blocked-serials": [["/etc/x/blocked.txt"]]})
+        self.assertIn('<input name="o.blocked-serials" value="/etc/x/blocked.txt" class="mono">', h)
+
+    def test_script_handles_add_and_remove(self):
+        with open(os.path.join(helpers.APP, "static", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        for want in ('"match-add"', '"match-remove"', "template.matchtpl", "__N__", ".matchbox", "data-act"):
+            self.assertIn(want.replace("data-act", "dataset.act"), js)
+        self.assertNotIn("eval(", js)
+        css = helpers.css()
+        self.assertRegex(css, r"\.matchrow \{ display: grid;")
+
+    def test_help_text(self):
+        h = views.help_html()
+        self.assertIn('id="client-rules"', h)
+        self.assertIn("badexample.com", h)
+        self.assertIn("Blocked certificate serials", h)

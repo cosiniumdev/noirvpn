@@ -75,7 +75,7 @@ test_table_counts :: proc(t: ^testing.T) {
 		total += c[d]
 	}
 	testing.expect_value(t, total, len(option_table()))
-	testing.expect_value(t, c[.New], 30)
+	testing.expect_value(t, c[.New], 34)
 	testing.expect(t, c[.Supported] > 100)
 	testing.expect(t, c[.Rejected] > 80)
 	testing.expect(t, c[.Ignored] > 30)
@@ -97,8 +97,10 @@ test_table_new_options :: proc(t: ^testing.T) {
 		"peer-keys-mode",
 		"min-key-level",
 		"peer-passwords",
+		"pq-level",
 		"pq-mode",
 		"workers",
+		"data-format",
 		"datapath",
 		"dco-socket",
 		"auth-external",
@@ -123,6 +125,8 @@ test_table_new_options :: proc(t: ^testing.T) {
 		"acl-resolve-interval",
 		"forward",
 		"forward-max-conns",
+		"blocked-serials",
+		"client-cert-match",
 	}
 	for n in names {
 		o := option_find(n)

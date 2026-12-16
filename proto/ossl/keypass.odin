@@ -22,10 +22,19 @@ import "core:strings"
 // The longest passphrase. Both libraries give the callback a buffer of 1024 bytes.
 KEY_PASS_MAX :: 1023
 
+// What to tell the user about `.Legacy_Key_Fips`.
+LEGACY_KEY_FIPS_TEXT :: "the key uses the legacy PEM encryption, whose key derivation (MD5) FIPS mode does not have; convert it to PKCS#8 with: openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA256 -in OLD.key -out NEW.key"
+
 // True when the PEM text has an encrypted private key in one of the two forms.
 key_pem_encrypted :: proc(key_pem: []u8) -> bool {
 	text := string(key_pem)
 	return strings.contains(text, "-----BEGIN ENCRYPTED PRIVATE KEY-----") || strings.contains(text, "Proc-Type: 4,ENCRYPTED")
+}
+
+// True in FIPS mode for a key in the legacy encrypted form, which
+// `key_pem_decrypt` refuses with `.Legacy_Key_Fips` whatever the passphrase.
+key_pem_fips_refused :: proc(key_pem: []u8) -> bool {
+	return fips_mode() && strings.contains(string(key_pem), "Proc-Type: 4,ENCRYPTED")
 }
 
 // Reads the private key of `key_pem` with `pass` and returns it as unencrypted
@@ -37,9 +46,15 @@ key_pem_encrypted :: proc(key_pem: []u8) -> bool {
 //	.Bad_Key          no private key readable (also an encryption the library
 //	                  does not support: it never asks for the passphrase)
 //	.Bad_Argument     `pass` longer than KEY_PASS_MAX
+//	.Legacy_Key_Fips  FIPS mode: the legacy form (`Proc-Type: 4,ENCRYPTED`) derives
+//	                  its key with MD5, which the FIPS provider does not have;
+//	                  convert the key to PKCS#8 (LEGACY_KEY_FIPS_TEXT)
 key_pem_decrypt :: proc(key_pem: []u8, pass: []u8, allocator := context.allocator) -> (plain: []u8, err: Error) {
 	if len(pass) > KEY_PASS_MAX {
 		return nil, .Bad_Argument
+	}
+	if key_pem_fips_refused(key_pem) {
+		return nil, .Legacy_Key_Fips
 	}
 	bio := pem_bio(key_pem)
 	if bio == nil {

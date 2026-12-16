@@ -176,6 +176,9 @@ Parsed :: struct {
 	files:      []string,
 	diags:      []Diagnostic,
 	store:      ^Store,
+	// FIPS mode is on (`ossl.fips_status`). The caller sets it before `build`,
+	// which then applies the rules of FIPS mode (`finish_fips`).
+	fips:       bool,
 }
 
 // ----------------------------------------------------------------------------
@@ -309,6 +312,28 @@ Pq_Mode :: enum u8 {
 	Prefer,
 	Off,
 	Require,
+}
+
+// The group of `pq-level secure`.
+PQ_SECURE_GROUP :: "SecP384r1MLKEM1024"
+
+// `data-format`: the data packet format a node asks for.
+Data_Format :: enum u8 {
+	// The negotiation decides (default).
+	Auto,
+	// Only `aead-epoch-fips`: AES-256-GCM with a counter nonce that the crypto
+	// library makes. FIPS mode always uses it.
+	Fips,
+}
+
+// `pq-level`.
+Pq_Level :: enum u8 {
+	// The other options decide (default).
+	Default,
+	// One switch for the strongest set on every layer: TLS 1.3 with AES-256 and
+	// SHA-384, `PQ_SECURE_GROUP`, ML-DSA-87 keys, AES-256-GCM and SHA-384 data keys.
+	// `finish_pq_level` sets the options that this covers.
+	Secure,
 }
 
 // `min-key-level`: the lowest client key a server accepts.
@@ -648,6 +673,36 @@ Crl_Verify :: struct {
 	dir: bool,
 }
 
+// The certificate field of a `client-cert-match` line.
+Match_Field :: enum u8 {
+	Cn, // the last common name of the subject
+	Ou, // each organizational unit of the subject
+	O, // each organization of the subject
+	San_Dns,
+	San_Email,
+	San_Upn, // the Microsoft user principal name (an otherName of the SAN)
+	San_Uri,
+}
+
+Match_Type :: enum u8 {
+	// The whole value is equal.
+	Exact,
+	// The value is equal, or ends with the rule value after a "." or an "@".
+	Domain,
+}
+
+// One `client-cert-match FIELD TYPE VALUE` line. For the type `Domain`, `value`
+// has no leading "." or "@" and is not empty.
+Client_Cert_Match :: struct {
+	field: Match_Field,
+	type:  Match_Type,
+	value: string,
+}
+
+// The most `client-cert-match` lines, and the longest VALUE in bytes.
+CLIENT_CERT_MATCH_MAX :: 32
+CLIENT_CERT_MATCH_VALUE_MAX :: 255
+
 // TLS and certificate settings.
 Tls_Config :: struct {
 	ca:                  Key_Source,
@@ -673,6 +728,11 @@ Tls_Config :: struct {
 	askpass:             Maybe(string),
 	capath:              string,
 	crl_verify:          Maybe(Crl_Verify),
+	// `blocked-serials FILE`: serial numbers of client certificates that the
+	// server refuses (server only). "" if not set.
+	blocked_serials:     string,
+	// `client-cert-match` lines (server only).
+	client_cert_match:   []Client_Cert_Match,
 	// `peer-fingerprint`: SHA-256 of the whole certificate.
 	fingerprints:        [][32]u8,
 	remote_cert_tls:     Remote_Cert_Tls,
@@ -692,6 +752,7 @@ Tls_Config :: struct {
 	version_min:         Tls_Version,
 	version_max:         Tls_Version,
 	pq_mode:             Pq_Mode,
+	pq_level:            Pq_Level,
 	// Seconds. Defaults 60, 3600, 2.
 	hand_window:         int,
 	tran_window:         int,
@@ -753,6 +814,10 @@ Common_Config :: struct {
 	// path runs on the main thread.
 	workers:               int,
 	datapath:              Datapath,
+	// `data-format`; `.Fips` in FIPS mode.
+	data_format:           Data_Format,
+	// The config was built in FIPS mode (`Parsed.fips`).
+	fips:                  bool,
 	// `disable-dco` seen (`datapath` is then userspace). A client service profile
 	// keeps it when the service sets the data path: its connections run in the
 	// service process.

@@ -48,7 +48,7 @@ every_bit_flip_is_refused :: proc(t: ^testing.T) {
 						testing.expect_value(t, oerr, Error.Wrong_Key_Id)
 					case i == 0:
 						testing.expect_value(t, oerr, Error.Not_Data_Packet)
-					case format == .Epoch && i >= 4 && i < 6:
+					case keys.format_has_epochs(format) && i >= 4 && i < 6:
 						// A different epoch: unknown (outside the window) or a
 						// future key whose tag fails.
 						testing.expect(t, oerr == .Unknown_Epoch || oerr == .Bad_Tag, "epoch field")
@@ -62,7 +62,7 @@ every_bit_flip_is_refused :: proc(t: ^testing.T) {
 			testing.expect_value(t, server.rx.pkts, 0)
 			testing.expect_value(t, rx_usage(&server.rx).pid, 0)
 			testing.expect_value(t, rx_usage(&server.rx).blocks, 0)
-			testing.expect_value(t, rx_epoch(&server.rx), 1 if format == .Epoch else 0)
+			testing.expect_value(t, rx_epoch(&server.rx), 1 if keys.format_has_epochs(format) else 0)
 			// The genuine packet is still fresh.
 			res, gerr := data_key_open(&server, pkt[:n], out)
 			testing.expect_value(t, gerr, Error.None)

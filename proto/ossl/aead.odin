@@ -194,6 +194,9 @@ Aead_Override_Start :: struct {
 	failed: bool,
 }
 
+// What `aead_override_start` says when FIPS mode keeps the override off.
+AEAD_OVERRIDE_FIPS_NOTE :: "FIPS mode uses the AES-GCM of the OpenSSL FIPS provider, so the AES-GCM override is off"
+
 // Set by the package that provides the override. It loads the
 // implementation and tests it. It runs at most once.
 aead_override_starter: proc() -> Aead_Override_Start
@@ -216,6 +219,11 @@ aead_override_start :: proc() -> Aead_Override_Start {
 	aead_ovr_tried = true
 	if aead_override_starter == nil {
 		return {}
+	}
+	// The override is outside the FIPS provider: in FIPS mode it never loads.
+	if fips_mode() {
+		aead_ovr_result = {note = AEAD_OVERRIDE_FIPS_NOTE}
+		return aead_ovr_result
 	}
 	r := aead_override_starter()
 	t := r.table

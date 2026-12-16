@@ -499,6 +499,9 @@ class Store:
                 if problem:
                     raise StoreError(problem)
             try:
+                if optforms.pq_secure(values):
+                    key_type = client_key_type = pki.PQ_SECURE_KEY_TYPE
+                    clients = "noirvpn"
                 self._init_data(name, externals, key_type, clients, client_key_type)
                 self.outer_identity(name, values, self_signed)
                 text = optforms.new_config(values, self.options).render()
@@ -540,10 +543,13 @@ class Store:
             proto = PROTO_ALIASES.get((cfg.first("proto") or ["udp"])[0], "udp")
             externals = parse_externals(externals_text_value, port, proto)
             key_type = pki.check_key_type(key_type or pki.DEFAULT_KEY_TYPE)
+            client_key_type = pki.check_key_type(client_key_type or pki.DEFAULT_CLIENT_KEY_TYPE)
+            clients = "openvpn"
+            if optforms.pq_secure(cfg):
+                key_type = client_key_type = pki.PQ_SECURE_KEY_TYPE
+                clients = "noirvpn"
             try:
-                self._init_data(name, externals, key_type,
-                                client_key_type=pki.check_key_type(
-                                    client_key_type or pki.DEFAULT_CLIENT_KEY_TYPE))
+                self._init_data(name, externals, key_type, clients, client_key_type)
             except BaseException:
                 shutil.rmtree(p.data, ignore_errors=True)
                 raise
@@ -552,14 +558,36 @@ class Store:
     def externals(self, name):
         return read_externals(self.paths(name))
 
+    # With pq-level secure in the config, the values of noirconf.ini do not count: every key is
+    # ML-DSA-87, and OpenVPN clients cannot connect.
+
+    def pq_secure(self, name):
+        return optforms.pq_secure(self.read_config(name))
+
     def key_type(self, name):
-        return read_key_type(self.paths(name))
+        return pki.PQ_SECURE_KEY_TYPE if self.pq_secure(name) else read_key_type(self.paths(name))
 
     def client_key_type(self, name):
-        return read_client_key_type(self.paths(name))
+        return pki.PQ_SECURE_KEY_TYPE if self.pq_secure(name) else read_client_key_type(self.paths(name))
 
     def clients(self, name):
-        return read_clients(self.paths(name))
+        return "noirvpn" if self.pq_secure(name) else read_clients(self.paths(name))
+
+    def pq_level_warnings(self, name, old, new):
+        """What the user must know before a new config text turns pq-level secure on."""
+        before, after = (optforms.pq_secure(ovpnconf.Config.parse(t)) for t in (old, new))
+        if before or not after or not self.managed(name):
+            return []
+        if not any(k.active for u in self.load_accounts(name).users.values() for k in u.keys):
+            return []
+        return ["This turns on pq-level secure. The profiles that your users have now will stop working: "
+                "create a new profile for each user and revoke the old key."]
+
+    def check_client_key(self, name, pem):
+        """Refuse a key that the server does not accept. pem: a certificate, public key or request."""
+        if self.pq_secure(name) and not pki.is_pq_secure_key(pem):
+            raise StoreError("This server has pq-level secure, so it accepts only ML-DSA-87 keys. "
+                             "This key has another type.")
 
     def set_externals(self, name, text, actor="-", key_type=None, clients=None, client_key_type=None):
         p = self.paths(name)
@@ -668,11 +696,19 @@ class Store:
         """Add a pin from a pin string, a public key PEM or a certificate PEM."""
         text = (text or "").strip()
         serial, source = "", "pin"
+        warnings = []
         if re.match(r"^(sha256|mldsa65-sha256):", text):
             pin = acct.check_pin(text)
+            if self.pq_secure(name):
+                if pin.startswith("mldsa65-"):
+                    raise StoreError("This server has pq-level secure, so it accepts only ML-DSA-87 "
+                                     "keys. This is the pin of an ML-DSA-65 key.")
+                warnings.append("A pin does not show the key type. The server has pq-level secure, "
+                                "so the user can connect only if this is an ML-DSA-87 key.")
         else:
             kind = pki.classify_pem(text)
             pin = pki.pin_from_pem(text)
+            self.check_client_key(name, text)
             if kind == "cert":
                 source = "cert"
                 serial = pki.cert_serial(pki.first_pem_block(text, "CERTIFICATE"))
@@ -682,11 +718,12 @@ class Store:
             self.save_accounts(name, accs)
             notes = self.sync_daemon(name)
         audit_log.info("user=%s action=key.add server=%s target=%s key=%s", actor, name, user, k.id)
-        return notes
+        return warnings + notes
 
     def sign_csr(self, name, user, text, label="", actor="-"):
         """Sign a certificate request of a user. Returns (cert_pem, notes)."""
         csr, pin = pki.check_csr(text)
+        self.check_client_key(name, csr)
         with self.lock:
             accs = self.load_accounts(name)
             u = accs.user(user)
@@ -785,6 +822,7 @@ class Store:
                 if not found:
                     raise StoreError("This certificate is not an active key of this user. "
                                      "Add it to the user first.")
+                self.check_client_key(name, cert)
                 key_pem = None
             else:
                 if not u.enabled:
@@ -794,7 +832,8 @@ class Store:
                 k = accs.add_key(user, pin, "profile " + acct.now_text()[:10], serial, "ca")
                 self.save_accounts(name, accs)
                 self.sync_daemon(name)
-        text = profile_text(remotes, ca_pem, tc, cert, key_pem, self.transport_pin(name))
+        text = profile_text(remotes, ca_pem, tc, cert, key_pem, self.transport_pin(name),
+                            self.pq_secure(name))
         audit_log.info("user=%s action=profile.%s server=%s target=%s", actor, mode, name, user)
         return "%s-%s.ovpn" % (name, user), text
 
@@ -837,7 +876,7 @@ def profile_ws_path(remotes):
     return paths.pop() if paths else ""
 
 
-def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None, outer_pin=""):
+def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None, outer_pin="", pq_secure=False):
     out = ["client", "dev tun"]
     for t in remotes:
         host, port, proto = t[0], t[1], t[2]
@@ -845,6 +884,8 @@ def profile_text(remotes, ca_pem, tls_crypt, cert_pem, key_pem=None, outer_pin="
     if len(remotes) > 1:
         out.append("remote-random")
     out += ["remote-cert-tls server", "nobind", "resolv-retry infinite"]
+    if pq_secure:
+        out.append("pq-level secure")
     ws = profile_ws_path(remotes)
     if ws:
         out.append("tls-transport-ws %s" % ws)

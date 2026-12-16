@@ -376,7 +376,7 @@ negotiate :: proc(t: ^testing.T, client_groups, server_groups: string) -> (group
 	testing.expect_value(t, cg, sg)
 	// Return constant strings: the name belongs to the library and `p` is
 	// destroyed on return. The library writes "x25519" in lower case.
-	for known in ([]string{"X25519MLKEM768", "SecP384r1MLKEM1024", "X25519", "secp256r1"}) {
+	for known in ([]string{"X25519MLKEM768", "SecP384r1MLKEM1024", "X25519", "secp256r1", "secp384r1"}) {
 		if strings.equal_fold(cg, known) {
 			return known, true
 		}
@@ -401,25 +401,36 @@ group_library_default_is_hybrid :: proc(t: ^testing.T) {
 
 @(test)
 group_client_x25519_only_falls_back :: proc(t: ^testing.T) {
+	if skip_x25519_fips("a client with X25519 alone") {
+		return
+	}
 	g, ok := negotiate(t, "X25519", "X25519MLKEM768:X25519")
 	testing.expect(t, ok)
 	testing.expect_value(t, g, "X25519")
+}
+
+// The classical group of the fallback tests: X25519, or P-384 in FIPS mode
+// (the FIPS provider has no X25519).
+@(private = "file")
+classical :: proc() -> string {
+	return "secp384r1" if fips_mode() else "X25519"
 }
 
 @(test)
 group_server_x25519_only_falls_back :: proc(t: ^testing.T) {
 	// The client offers its hybrid key share first; the server cannot use it
 	// and asks again (HelloRetryRequest). The result is still X25519.
-	g, ok := negotiate(t, "X25519MLKEM768:X25519", "X25519")
+	c := classical()
+	g, ok := negotiate(t, strings.concatenate({"X25519MLKEM768:", c}, context.temp_allocator), c)
 	testing.expect(t, ok)
-	testing.expect_value(t, g, "X25519")
+	testing.expect(t, strings.equal_fold(g, c), g)
 }
 
 @(test)
 group_hybrid_only_server_refuses_classical_client :: proc(t: ^testing.T) {
 	p: Pair
 	defer pair_destroy(&p)
-	if !pair_init(t, &p, pinned(.Client, ED_CLIENT, "X25519"), pinned(.Server, ED_SERVER, "X25519MLKEM768")) {
+	if !pair_init(t, &p, pinned(.Client, ED_CLIENT, classical()), pinned(.Server, ED_SERVER, "X25519MLKEM768")) {
 		return
 	}
 	cs, ss := tls_loopback(&p.c, &p.s)
@@ -467,7 +478,8 @@ group_list_spellings :: proc(t: ^testing.T) {
 	// Upstream spellings of the NIST curves, and a list with several groups.
 	g, ok = negotiate(t, "X25519:secp256r1:secp384r1", "secp256r1:X25519")
 	testing.expect(t, ok)
-	testing.expect_value(t, g, "X25519")
+	// FIPS mode skips X25519 in both lists.
+	testing.expect_value(t, g, "secp256r1" if fips_mode() else "X25519")
 	g, ok = negotiate(t, "secp384r1:secp256r1", "secp256r1")
 	testing.expect(t, ok)
 	testing.expect_value(t, g, "secp256r1")
@@ -510,9 +522,10 @@ client_flights :: proc(t: ^testing.T, cgroups, sgroups: string) -> int {
 // X25519 shares when both are in the list. Only logged, plus a sanity bound.
 @(test)
 group_fallback_flights :: proc(t: ^testing.T) {
-	plain := client_flights(t, "X25519MLKEM768:X25519", "X25519")
-	starred := client_flights(t, "*X25519MLKEM768:*X25519", "X25519")
-	both := client_flights(t, "X25519MLKEM768:X25519", "X25519MLKEM768:X25519")
+	c := classical()
+	plain := client_flights(t, strings.concatenate({"X25519MLKEM768:", c}, context.temp_allocator), c)
+	starred := client_flights(t, strings.concatenate({"*X25519MLKEM768:*", c}, context.temp_allocator), c)
+	both := client_flights(t, strings.concatenate({"X25519MLKEM768:", c}, context.temp_allocator), strings.concatenate({"X25519MLKEM768:", c}, context.temp_allocator))
 	log.infof("client flights: hybrid-first vs classical server %d, with '*' %d, vs hybrid server %d", plain, starred, both)
 	testing.expect(t, plain >= 2 && plain <= 3)
 	testing.expect(t, starred == 2, "with both shares sent there must be no retry")
@@ -524,13 +537,14 @@ group_fallback_flights :: proc(t: ^testing.T) {
 mldsa_with_classical_group :: proc(t: ^testing.T) {
 	p: Pair
 	defer pair_destroy(&p)
-	if !pair_init(t, &p, pinned(.Client, MLDSA_CLIENT, "X25519"), pinned(.Server, MLDSA_SERVER, "X25519")) {
+	c := classical()
+	if !pair_init(t, &p, pinned(.Client, MLDSA_CLIENT, c), pinned(.Server, MLDSA_SERVER, c)) {
 		return
 	}
 	if !handshake_ok(t, &p) {
 		return
 	}
-	testing.expect(t, strings.equal_fold(tls_negotiated_group_name(&p.c), "X25519"))
+	testing.expect(t, strings.equal_fold(tls_negotiated_group_name(&p.c), c))
 }
 
 // tls_summary: the version, cipher suite, group and peer key type of a finished
@@ -546,7 +560,7 @@ tls_summary_of_handshakes :: proc(t: ^testing.T) {
 	}
 	cases := [?]Case {
 		{MLDSA_CLIENT, MLDSA_SERVER, "X25519MLKEM768:X25519", true, .Mldsa65, .Mldsa65},
-		{ED_CLIENT, ED_SERVER, "X25519", false, .Ed25519, .Ed25519},
+		{ED_CLIENT, ED_SERVER, classical(), false, .Ed25519, .Ed25519},
 		{P256_CLIENT, P256_SERVER, "SecP384r1MLKEM1024", true, .P256, .P256},
 		{ED_CLIENT, MLDSA_SERVER, "secp256r1", false, .Ed25519, .Mldsa65},
 	}
@@ -1032,7 +1046,7 @@ wire_sizes :: proc(t: ^testing.T, ccfg, scfg: Tls_Config) -> (w: Wire_Sizes, ok:
 
 @(test)
 handshake_wire_sizes :: proc(t: ^testing.T) {
-	classic, ok1 := wire_sizes(t, pinned(.Client, ED_CLIENT, "X25519"), pinned(.Server, ED_SERVER, "X25519"))
+	classic, ok1 := wire_sizes(t, pinned(.Client, ED_CLIENT, classical()), pinned(.Server, ED_SERVER, classical()))
 	hybrid, ok2 := wire_sizes(
 		t,
 		pinned(.Client, ED_CLIENT, "X25519MLKEM768:X25519"),
@@ -1064,10 +1078,11 @@ handshake_wire_sizes :: proc(t: ^testing.T) {
 // key export, and pin hashes must work the same way there.
 @(test)
 tls12_works_too :: proc(t: ^testing.T) {
-	scfg := pinned(.Server, ED_SERVER, "X25519MLKEM768:X25519")
+	groups := strings.concatenate({"X25519MLKEM768:", classical()}, context.temp_allocator)
+	scfg := pinned(.Server, ED_SERVER, groups)
 	scfg.min_version = .TLS_1_2
 	scfg.max_version = .TLS_1_2
-	ccfg := pinned(.Client, ED_CLIENT, "X25519MLKEM768:X25519")
+	ccfg := pinned(.Client, ED_CLIENT, groups)
 	ccfg.min_version = .TLS_1_2
 	p: Pair
 	defer pair_destroy(&p)
@@ -1078,8 +1093,8 @@ tls12_works_too :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, tls_version_name(&p.c), "TLSv1.2")
-	// TLS 1.2 has no hybrid group; it falls back to X25519.
-	testing.expect(t, strings.equal_fold(tls_negotiated_group_name(&p.c), "X25519"))
+	// TLS 1.2 has no hybrid group; it falls back to X25519 (P-384 in FIPS mode).
+	testing.expect(t, strings.equal_fold(tls_negotiated_group_name(&p.c), classical()))
 	for label in ([]string{"EXPORTER-OpenVPN-datakeys", "EXPORTER-OpenVPN-dynamic-tls-crypt"}) {
 		c, s: [256]u8
 		testing.expect(t, tls_export_keying_material(&p.c, label, c[:]))

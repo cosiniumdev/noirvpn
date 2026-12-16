@@ -622,12 +622,17 @@ srv_handle_app_data :: proc(s: ^Session, data: []u8, now: Time) {
 			cipher_item = oi.cipher
 		}
 		offer := push.Server_Offer {
-			ciphers = s.ciphers[:s.ciphers_n],
-			allow   = sv.shared.flags,
+			ciphers      = s.ciphers[:s.ciphers_n],
+			allow        = sv.shared.flags,
+			require_fips = sv.shared.require_fips,
 		}
 		sv.neg = push.negotiate_server(&pi, cipher_item, &offer)
 	}
 
+	// A list may have changed since the certificate passed the verify step.
+	if sent && !srv_admit(s, now) {
+		return
+	}
 	// Our own message goes out whatever the login says.
 	if !srv_send_key_method(s, now) {
 		return
@@ -658,6 +663,20 @@ srv_handle_app_data :: proc(s: ^Session, data: []u8, now: Time) {
 	}
 	zero_bytes(rest)
 	ks.km_len = used
+}
+
+// Asks `Config.tls_admit` whether the client certificate is still welcome
+// under the lists in force. False: the session has failed.
+@(private)
+srv_admit :: proc(s: ^Session, now: Time) -> bool {
+	if s.cfg.tls_admit == nil || !s.ks.tls_ok {
+		return true
+	}
+	if s.cfg.tls_admit(s.cfg.tls_prepare_user, &s.ks.tls) {
+		return true
+	}
+	fail_tls(s, now)
+	return false
 }
 
 @(private)
@@ -1028,6 +1047,10 @@ session_server_info_pre :: proc(s: ^Session, now: Time, text: string) -> Error {
 srv_try_generate :: proc(s: ^Session, now: Time) -> bool {
 	ks := &s.ks
 	if ks.auth != .Accepted {
+		return false
+	}
+	// The login can take long: look at the lists again before the keys go live.
+	if !srv_admit(s, now) {
 		return false
 	}
 	if !install_keys(s, now) {

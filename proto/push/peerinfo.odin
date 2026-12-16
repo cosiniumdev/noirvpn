@@ -100,6 +100,13 @@ iv_proto_bit_name :: proc "contextless" (b: Iv_Proto_Bit) -> string {
 
 // ---------------------------------------------------------------- build
 
+// The line of a client that can run a noirvpn epoch data format: `sha384` (the
+// SHA-384 key chain) or `fips` (the FIPS format). It is a line of its own
+// because the free IV_PROTO bits belong to OpenVPN.
+PEER_INFO_EPOCH :: "IV_NOIR_EPOCH"
+PEER_INFO_EPOCH_SHA384 :: "sha384"
+PEER_INFO_EPOCH_FIPS :: "fips"
+
 // What a noirvpn client says about itself (level 2 in the spec's terms).
 Peer_Info_Params :: struct {
 	// `ID=`: the peer id this side wants to receive on. Userspace data path
@@ -120,13 +127,18 @@ Peer_Info_Params :: struct {
 	ciphers:       []Cipher,
 	// `IV_PROTO`.
 	proto:         Iv_Proto,
+	// `IV_NOIR_EPOCH=sha384`.
+	epoch_sha384:  bool,
+	// `IV_NOIR_EPOCH=fips`. It replaces `epoch_sha384`.
+	epoch_fips:    bool,
 	// More lines, each `NAME=value` without the newline. For tests and for
 	// pass-through values.
 	extra:         []string,
 }
 
 // Writes the peer-info text into `buf` in a stock client's order: ID, IV_VER,
-// IV_PLAT, IV_TCPNL, IV_MTU, IV_NCP, IV_CIPHERS, IV_PROTO, then the extra lines.
+// IV_PLAT, IV_TCPNL, IV_MTU, IV_NCP, IV_CIPHERS, IV_PROTO, then IV_NOIR_EPOCH and
+// the extra lines.
 // Every line ends with `\n`. The result is a slice of `buf` without NUL
 // (`keymethod_encode` adds it).
 peer_info_build :: proc(buf: []u8, p: ^Peer_Info_Params) -> (s: string, err: Error) {
@@ -193,6 +205,11 @@ peer_info_build :: proc(buf: []u8, p: ^Peer_Info_Params) -> (s: string, err: Err
 	wr_str(&w, "IV_PROTO=")
 	wr_uint(&w, u64(iv_proto_value(p.proto)))
 	wr_byte(&w, '\n')
+	if p.epoch_fips {
+		wr_str(&w, PEER_INFO_EPOCH + "=" + PEER_INFO_EPOCH_FIPS + "\n")
+	} else if p.epoch_sha384 {
+		wr_str(&w, PEER_INFO_EPOCH + "=" + PEER_INFO_EPOCH_SHA384 + "\n")
+	}
 	for line in p.extra {
 		wr_str(&w, line)
 		wr_byte(&w, '\n')
@@ -256,6 +273,9 @@ Peer_Info :: struct {
 	has_proto:         bool,
 	proto_raw:         u32,
 	proto:             Iv_Proto,
+	// IV_NOIR_EPOCH is `sha384` or `fips`.
+	epoch_sha384:      bool,
+	epoch_fips:        bool,
 	// Every line, in order (the raw map). Names are case-sensitive.
 	lines:             [MAX_PEER_INFO_LINES]Peer_Info_Line,
 	line_count:        int,
@@ -275,7 +295,7 @@ peer_info_parse :: proc(text: string, pi: ^Peer_Info) -> Error {
 		return .Oversize
 	}
 	rest := text
-	seen_id, seen_ver, seen_plat, seen_tcpnl, seen_mtu, seen_ncp, seen_ciphers, seen_proto: bool
+	seen_id, seen_ver, seen_plat, seen_tcpnl, seen_mtu, seen_ncp, seen_ciphers, seen_proto, seen_epoch: bool
 	for len(rest) > 0 {
 		line: string
 		nl := -1
@@ -360,6 +380,12 @@ peer_info_parse :: proc(text: string, pi: ^Peer_Info) -> Error {
 					pi.proto_raw = u32(v)
 					pi.proto = iv_proto_from_value(u32(v))
 				}
+			}
+		case PEER_INFO_EPOCH:
+			if !seen_epoch {
+				seen_epoch = true
+				pi.epoch_sha384 = value == PEER_INFO_EPOCH_SHA384
+				pi.epoch_fips = value == PEER_INFO_EPOCH_FIPS
 			}
 		}
 	}

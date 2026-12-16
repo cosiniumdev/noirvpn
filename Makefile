@@ -31,6 +31,11 @@ LINKFLAGS ?= -extra-linker-flags:"/LIBPATH:$(shell cygpath -w '$(CURDIR)/out/win
 NOT_ON_THIS_OS := bus/nng/ cmd/noirvpn-hook/ platform/cpu/
 endif
 
+# The tests of platform/cpu exist on amd64 only.
+ifeq ($(filter x86_64 amd64,$(shell uname -m)),)
+NOT_ON_THIS_OS += platform/cpu/
+endif
+
 # Every directory below these roots that has a *_test.odin file. A top-level
 # folder with a test.mk can add roots to TEST_ROOTS, and targets that `make test`
 # runs after the packages to TEST_EXTRA.
@@ -53,6 +58,24 @@ else
 ifneq ($(TEST_EXTRA),)
 	@$(MAKE) --no-print-directory $(TEST_EXTRA)
 endif
+endif
+
+# The tests in FIPS mode (docs/fips.md). FIPS_MODULES is the folder of fips.so;
+# build/fips-conf.sh writes the configuration to out/fips/, or FIPS_CONF names
+# one. The test programs must link the shared crypto library. A test of what
+# FIPS mode refuses logs "skipped in FIPS mode" and passes. PKG= runs one package.
+FIPS_MODULES ?=
+FIPS_CONF    ?=
+.PHONY: test-fips
+test-fips:
+ifeq ($(FIPS_CONF),)
+	@test -n "$(FIPS_MODULES)" || { echo "test-fips: set FIPS_MODULES to the folder of fips.so, or FIPS_CONF (docs/fips.md)" >&2; exit 2; }
+	@build/fips-conf.sh "$(FIPS_MODULES)" out/fips
+	@OPENSSL_CONF=$(CURDIR)/out/fips/openssl.cnf OPENSSL_MODULES=$(abspath $(FIPS_MODULES)) NOIRVPN_FIPS=1 \
+		$(MAKE) --no-print-directory test TESTOUT=out/test-fips TEST_EXTRA=
+else
+	@OPENSSL_CONF=$(abspath $(FIPS_CONF)) $(if $(FIPS_MODULES),OPENSSL_MODULES=$(abspath $(FIPS_MODULES))) NOIRVPN_FIPS=1 \
+		$(MAKE) --no-print-directory test TESTOUT=out/test-fips TEST_EXTRA=
 endif
 
 # The option reference of the user documentation, from the option table.

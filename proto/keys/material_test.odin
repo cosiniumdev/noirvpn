@@ -44,10 +44,10 @@ derive_from_captures :: proc(t: ^testing.T) {
 			expect_bytes(t, server.send.iv[:], jhex(s2c, "iv8"), cell)
 		}
 		if "epoch_1_base_key_e1" in c2s {
-			expect_bytes(t, client.send.e1[:], jhex(c2s, "epoch_1_base_key_e1"), cell)
-			expect_bytes(t, server.recv.e1[:], jhex(c2s, "epoch_1_base_key_e1"), cell)
-			expect_bytes(t, client.recv.e1[:], jhex(s2c, "epoch_1_base_key_e1"), cell)
-			expect_bytes(t, server.send.e1[:], jhex(s2c, "epoch_1_base_key_e1"), cell)
+			expect_bytes(t, epoch_root(&client.send), jhex(c2s, "epoch_1_base_key_e1"), cell)
+			expect_bytes(t, epoch_root(&server.recv), jhex(c2s, "epoch_1_base_key_e1"), cell)
+			expect_bytes(t, epoch_root(&client.recv), jhex(s2c, "epoch_1_base_key_e1"), cell)
+			expect_bytes(t, epoch_root(&server.send), jhex(s2c, "epoch_1_base_key_e1"), cell)
 		}
 	}
 }

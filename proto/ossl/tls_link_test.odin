@@ -483,6 +483,9 @@ chrome_profile_handshakes_with_the_default_server :: proc(t: ^testing.T) {
 
 @(test)
 chrome_profile_client_hello :: proc(t: ^testing.T) {
+	if skip_x25519_fips("the ClientHello of Chrome (also ChaCha20 suites)") {
+		return
+	}
 	p: Pair
 	defer pair_destroy(&p)
 	if !chrome_pair(t, &p, .Chrome) {

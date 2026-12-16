@@ -1123,3 +1123,18 @@ test_pq_groups_constants :: proc(t: ^testing.T) {
 	testing.expect_value(t, PQ_GROUPS, "SecP384r1MLKEM1024:X25519MLKEM768")
 	testing.expect_value(t, PQ_GROUPS_PHONE, "X25519MLKEM768:SecP384r1MLKEM1024")
 }
+
+@(test)
+test_server_pq_level :: proc(t: ^testing.T) {
+	cfg := load_server("pq-level secure\n")
+	if expect_clean(t, cfg.diags) {
+		testing.expect_value(t, cfg.server.min_key_level, Min_Key_Level.Mldsa87)
+		testing.expect_value(t, cfg.server.tls.tls_groups, "SecP384r1MLKEM1024")
+		testing.expect(t, len(cfg.server.data_ciphers) == 1 && cfg.server.data_ciphers[0] == .Aes_256_Gcm)
+	}
+	destroy(&cfg)
+	cfg = load_server("pq-level secure\nmin-key-level mldsa65\n")
+	expect_warning(t, cfg.diags, S_FIRST_EXTRA_LINE + 1, "lower min-key-level is not used")
+	testing.expect_value(t, cfg.server.min_key_level, Min_Key_Level.Mldsa87)
+	destroy(&cfg)
+}

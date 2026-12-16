@@ -39,6 +39,18 @@ when NOIR_CRYPTO == "awslc" {
 		return ok
 	}
 
+	// `Tls_Config.mldsa87_only`.
+	backend_mldsa87_only :: proc(sc: SSL_CTX) -> bool {
+		algs := [1]u16{SSL_SIGN_MLDSA87}
+		ok :=
+			SSL_CTX_set_signing_algorithm_prefs(sc, &algs[0], len(algs)) == 1 &&
+			SSL_CTX_set_verify_algorithm_prefs(sc, &algs[0], len(algs)) == 1
+		if !ok {
+			ERR_clear_error()
+		}
+		return ok
+	}
+
 	// Chrome's signature algorithms, in its order, for the ClientHello of the
 	// `.Chrome` profile (it also decides what we accept from the server).
 	@(private = "file")

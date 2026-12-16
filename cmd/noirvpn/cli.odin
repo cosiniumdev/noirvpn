@@ -129,8 +129,9 @@ Ctrl+C, Ctrl+Break or closing the console notifies the server, removes the
 routes and DNS, and exits; a second Ctrl+C exits immediately.
 
 Exit codes: 0 clean exit, 1 config error, 2 usage error, 3 system error
-(privileges, wintun, IP Helper), 4 login refused, 5 stopped by the server,
-6 gave up reconnecting, 7 network setup failed, 8 inactive or session-timeout.
+(privileges, wintun, IP Helper), 4 login refused, 5 stopped by the server, 6
+gave up reconnecting, 7 network setup failed, 8 inactive or session-timeout,
+78 FIPS mode is required but its start checks failed.
 `
 } else when ODIN_OS == .Darwin {
 	USAGE :: `noirvpn - an OpenVPN-compatible VPN client (macOS, utun)
@@ -176,7 +177,8 @@ Client signals:
 
 Exit codes: 0 clean exit, 1 config error, 2 usage error, 3 system error
 (privileges, utun, ifconfig), 4 login refused, 5 stopped by the server, 6 gave
-up reconnecting, 7 network setup failed, 8 inactive or session-timeout.
+up reconnecting, 7 network setup failed, 8 inactive or session-timeout, 78
+FIPS mode is required but its start checks failed.
 `
 } else {
 USAGE :: `noirvpn - an OpenVPN-compatible VPN, client and server (Linux, tun)
@@ -228,11 +230,12 @@ Server signals:
 
 Exit codes: 0 clean exit, 1 config error, 2 usage error, 3 system error
 (privileges, tun, netlink), 4 login refused, 5 stopped by the server, 6 gave
-up reconnecting, 7 network setup failed, 8 inactive or session-timeout.
+up reconnecting, 7 network setup failed, 8 inactive or session-timeout, 78
+FIPS mode is required but its start checks failed.
 `
 }
 
-VERSION_NUMBER :: "0.2.2-dev"
+VERSION_NUMBER :: "0.2.4-dev"
 // The data path is not part of the banner: the start line names the one in use.
 when ODIN_OS == .Windows {
 	VERSION :: "noirvpn " + VERSION_NUMBER + " (client, Windows)"

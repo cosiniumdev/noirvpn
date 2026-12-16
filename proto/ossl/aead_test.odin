@@ -70,6 +70,9 @@ aes256_gcm_vector :: proc(t: ^testing.T) {
 // RFC 8439 section 2.8.2.
 @(test)
 chacha20_poly1305_vector :: proc(t: ^testing.T) {
+	if skip_chacha_fips(.CHACHA20_POLY1305) {
+		return
+	}
 	pt := "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
 	check_vector(
 		t,
@@ -90,6 +93,9 @@ chacha20_poly1305_vector :: proc(t: ^testing.T) {
 @(test)
 tamper_is_detected :: proc(t: ^testing.T) {
 	for cipher in Aead_Cipher {
+		if skip_chacha_fips(cipher) {
+			continue
+		}
 		key := make([]u8, aead_key_len(cipher), context.temp_allocator)
 		for &b, i in key {
 			b = u8(i * 7 + 1)
@@ -145,6 +151,9 @@ tamper_is_detected :: proc(t: ^testing.T) {
 round_trip_many_sizes :: proc(t: ^testing.T) {
 	sizes := [?]int{0, 1, 15, 16, 17, 63, 64, 65, 255, 512, 1400, 1500, 9000}
 	for cipher in Aead_Cipher {
+		if skip_chacha_fips(cipher) {
+			continue
+		}
 		key := make([]u8, aead_key_len(cipher), context.temp_allocator)
 		for &b, i in key {
 			b = u8(255 - i)
@@ -271,6 +280,9 @@ share_worker :: proc(job: ^Share_Job) {
 share_run :: proc(t: ^testing.T) {
 	THREADS :: 8
 	for cipher in Aead_Cipher {
+		if skip_chacha_fips(cipher) {
+			continue
+		}
 		key := make([]u8, aead_key_len(cipher), context.temp_allocator)
 		for &b, i in key {
 			b = u8(i * 7 + 1)
@@ -334,6 +346,9 @@ aead_shared_across_threads :: proc(t: ^testing.T) {
 aead_override_choice :: proc(t: ^testing.T) {
 	on := aead_override_name() != ""
 	for cipher in Aead_Cipher {
+		if skip_chacha_fips(cipher) {
+			continue
+		}
 		key := make([]u8, aead_key_len(cipher), context.temp_allocator)
 		for &b, i in key {
 			b = u8(i * 3 + 1)

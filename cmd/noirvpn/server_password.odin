@@ -177,7 +177,7 @@ pw_read_file :: proc(path: string) -> (t: ^server.Pw_Table, why: string) {
 	if len(data) > server.PW_FILE_MAX {
 		return nil, "the file is too large"
 	}
-	return server.pw_parse(string(data)), ""
+	return server.pw_parse(string(data), ossl.fips_mode()), ""
 }
 
 pw_log_warnings :: proc(t: ^server.Pw_Table, path: string) {

@@ -7,11 +7,21 @@ import "core:mem"
 import "noir:proto/ossl"
 
 // Epoch key schedule. Each direction has a chain of
-// 32-byte epoch keys E1, E2, ... E1 comes from the exporter. From E(i):
+// epoch keys E1, E2, ... E1 comes from the exporter. From E(i):
 //
 //   data key   K(i)   = ExpandLabel(E(i), "data_key", key_len)
 //   data IV    IV(i)  = ExpandLabel(E(i), "data_iv", 12)
-//   next       E(i+1) = ExpandLabel(E(i), "datakey upd", 32)
+//   next       E(i+1) = ExpandLabel(E(i), "datakey upd", len(E(i)))
+//
+// The length of E selects the hash: 32 bytes is SHA-256 (`aead-epoch`), 48 bytes is
+// SHA-384 (`aead-epoch-sha384`).
+//
+// The FIPS chain (`aead-epoch-fips`, `Epoch_Hash.Kbkdf_Sha384`) has
+// 48-byte keys and uses KBKDF (`fips_kdf`):
+//
+//   data key   K(i)   = KDF(E(i), "data_key", 32)
+//   nonce salt S(i)   = KDF(E(i), "data_salt", 4)      in iv[0:4]; iv[4:12] stays zero
+//   next       E(i+1) = KDF(E(i), "datakey upd", 48)
 //
 // A used E is wiped when the next one is generated, so a later memory leak cannot
 // reveal older traffic.
@@ -29,14 +39,21 @@ EPOCH_REKEY_AT :: 0xF000
 EPOCH_SLOTS :: EPOCH_FUTURE + 2
 
 // HKDF-Expand with the `ovpn ` info prefix. `secret` is
-// 32 bytes, `label` 1 to 250, `context` up to 255. Fills all of `out`.
+// 32 bytes (SHA-256) or 48 bytes (SHA-384), `label` 1 to 250, `context` up to 255.
+// Fills all of `out`.
 expand_label :: proc "contextless" (secret: []u8, label: string, context_bytes: []u8, out: []u8) -> bool {
-	if len(secret) != EPOCH_KEY_LEN || len(label) < 1 || len(label) > 250 || len(context_bytes) > 255 || len(out) == 0 {
+	alg := ossl.Hmac_Alg.SHA384 if len(secret) == EPOCH_KEY_LEN_SHA384 else ossl.Hmac_Alg.SHA256
+	if !epoch_key_len_ok(len(secret)) || len(label) < 1 || len(label) > 250 || len(context_bytes) > 255 || len(out) == 0 {
 		return false
 	}
 	info: [2 + 1 + 5 + 250 + 1 + 255]u8
 	n := expand_label_info(info[:], label, context_bytes, len(out))
-	return ossl.hkdf_expand(.SHA256, secret, info[:n], out)
+	return ossl.hkdf_expand(alg, secret, info[:n], out)
+}
+
+@(private)
+epoch_key_len_ok :: proc "contextless" (n: int) -> bool {
+	return n == EPOCH_KEY_LEN || n == EPOCH_KEY_LEN_SHA384
 }
 
 // Writes the ExpandLabel info block, returns its length:
@@ -56,29 +73,74 @@ expand_label_info :: proc "contextless" (buf: []u8, label: string, context_bytes
 	return n
 }
 
+// Prefix of every KBKDF label of the FIPS chain (10 bytes).
+FIPS_LABEL_PREFIX :: "noir fips "
+// Size of the nonce salt S(i) of the FIPS chain.
+FIPS_SALT_LEN :: 4
+
+// KBKDF of the FIPS chain: KBKDF-CTR-HMAC-SHA384(E, FIPS_LABEL_PREFIX + label),
+// no context. In FIPS mode the provider must mark the derivation as approved.
+fips_kdf :: proc "contextless" (e: []u8, label: string, out: []u8) -> Error {
+	buf: [len(FIPS_LABEL_PREFIX) + 16]u8
+	if len(label) > 16 {
+		return .Bad_Argument
+	}
+	n := copy(buf[:], FIPS_LABEL_PREFIX)
+	n += copy(buf[n:], label)
+	ok, ind := ossl.kbkdf_sha384(e, buf[:n], out)
+	if !ok {
+		return .Crypto
+	}
+	if ind == 0 || (ind != 1 && ossl.fips_mode()) {
+		mem.zero_explicit(raw_data(out), len(out))
+		return .Not_Approved
+	}
+	return .None
+}
+
 // One epoch of one direction: the chain key and what comes out of it.
 Epoch_Key :: struct {
 	epoch:   u16, // 0: the slot is unused
 	key_len: u8,
-	e:       [EPOCH_KEY_LEN]u8, // E(epoch); wiped once the next epoch exists
+	e_len:   u8, // 32 or 48: the first e_len bytes of `e`
+	chain:   Epoch_Hash,
+	e:       [EPOCH_KEY_MAX]u8, // E(epoch); wiped once the next epoch exists
 	key:     [MAX_KEY_LEN]u8, // K(epoch); the first key_len bytes
-	iv:      [EPOCH_IV_LEN]u8, // IV(epoch)
+	iv:      [EPOCH_IV_LEN]u8, // IV(epoch); the FIPS chain: the salt S(epoch) in iv[0:4]
 }
 
 epoch_key_wipe :: proc "contextless" (k: ^Epoch_Key) {
 	mem.zero_explicit(k, size_of(Epoch_Key))
 }
 
-// Sets `k` to `epoch` with chain key `e`, and derives its key and IV.
-epoch_key_set :: proc "contextless" (k: ^Epoch_Key, epoch: u16, e: []u8, key_len: int) -> Error {
-	if epoch == 0 || len(e) != EPOCH_KEY_LEN || (key_len != 16 && key_len != 32) {
+// Sets `k` to `epoch` with chain key `e`, and derives its key and IV (salt). The
+// HKDF chains follow from len(e); `kbkdf` selects the FIPS chain (48-byte `e`,
+// 32-byte key).
+epoch_key_set :: proc "contextless" (k: ^Epoch_Key, epoch: u16, e: []u8, key_len: int, kbkdf := false) -> Error {
+	if epoch == 0 || !epoch_key_len_ok(len(e)) || (key_len != 16 && key_len != 32) {
+		return .Bad_Argument
+	}
+	if kbkdf && (len(e) != EPOCH_KEY_LEN_SHA384 || key_len != 32) {
 		return .Bad_Argument
 	}
 	k^ = {}
 	k.epoch = epoch
 	k.key_len = u8(key_len)
+	k.e_len = u8(len(e))
 	copy(k.e[:], e)
-	if !expand_label(k.e[:], "data_key", nil, k.key[:key_len]) || !expand_label(k.e[:], "data_iv", nil, k.iv[:]) {
+	if kbkdf {
+		k.chain = .Kbkdf_Sha384
+		err := fips_kdf(k.e[:len(e)], "data_key", k.key[:key_len])
+		if err == .None {
+			err = fips_kdf(k.e[:len(e)], "data_salt", k.iv[:FIPS_SALT_LEN])
+		}
+		if err != .None {
+			epoch_key_wipe(k)
+		}
+		return err
+	}
+	k.chain = .Sha384 if len(e) == EPOCH_KEY_LEN_SHA384 else .Sha256
+	if !expand_label(k.e[:len(e)], "data_key", nil, k.key[:key_len]) || !expand_label(k.e[:len(e)], "data_iv", nil, k.iv[:]) {
 		epoch_key_wipe(k)
 		return .Crypto
 	}
@@ -91,22 +153,28 @@ epoch_key_step :: proc "contextless" (from, to: ^Epoch_Key) -> Error {
 	if from.epoch == EPOCH_MAX {
 		return .Epoch_Exhausted
 	}
-	next: [EPOCH_KEY_LEN]u8
+	next: [EPOCH_KEY_MAX]u8
+	e_len := int(from.e_len)
 	defer mem.zero_explicit(&next, size_of(next))
-	if !expand_label(from.e[:], "datakey upd", nil, next[:]) {
+	kbkdf := from.chain == .Kbkdf_Sha384
+	if kbkdf {
+		if err := fips_kdf(from.e[:e_len], "datakey upd", next[:e_len]); err != .None {
+			return err
+		}
+	} else if !expand_label(from.e[:e_len], "datakey upd", nil, next[:e_len]) {
 		return .Crypto
 	}
 	key_len := int(from.key_len)
 	epoch := from.epoch + 1
 	mem.zero_explicit(&from.e, size_of(from.e))
-	return epoch_key_set(to, epoch, next[:], key_len)
+	return epoch_key_set(to, epoch, next[:e_len], key_len, kbkdf)
 }
 
 // --- Send side ---
 
 // Starts the send chain at epoch 1 from E1.
-epoch_send_init :: proc "contextless" (k: ^Epoch_Key, e1: []u8, key_len: int) -> Error {
-	return epoch_key_set(k, 1, e1, key_len)
+epoch_send_init :: proc "contextless" (k: ^Epoch_Key, e1: []u8, key_len: int, kbkdf := false) -> Error {
+	return epoch_key_set(k, 1, e1, key_len, kbkdf)
 }
 
 // Moves the send chain to epoch `to` (one step per epoch, in place). `to` must
@@ -151,10 +219,10 @@ Epoch_Change :: struct {
 
 // Starts the receive chain: epoch 1 is current, 2 to 5 are future keys.
 // Returns the filled slots (all five).
-epoch_recv_init :: proc "contextless" (r: ^Epoch_Recv, e1: []u8, key_len: int) -> (change: Epoch_Change, err: Error) {
+epoch_recv_init :: proc "contextless" (r: ^Epoch_Recv, e1: []u8, key_len: int, kbkdf := false) -> (change: Epoch_Change, err: Error) {
 	r^ = {}
 	r.retiring = -1
-	if err = epoch_send_init(&r.slots[0], e1, key_len); err != .None {
+	if err = epoch_send_init(&r.slots[0], e1, key_len, kbkdf); err != .None {
 		return {}, err
 	}
 	r.current = 0

@@ -35,9 +35,10 @@ REPLAY_WORDS :: REPLAY_MAX_BITS / 64
 
 // A zero value is not ready: call `replay_init`.
 Replay_Window :: struct {
-	top:  u64, // highest id accepted so far; 0 = none
-	mask: u64, // size - 1
-	bits: [REPLAY_WORDS]u64, // ring: bit (id & mask) is set if that id was seen
+	top:     u64, // highest id accepted so far; 0 = none
+	mask:    u64, // size - 1
+	started: bool, // counter window only: `top` holds a counter
+	bits:    [REPLAY_WORDS]u64, // ring: bit (id & mask) is set if that id was seen
 }
 
 // Sets an empty window of at least `size` bits. The size is rounded up to a
@@ -117,5 +118,73 @@ replay_accept :: #force_inline proc "contextless" (r: ^Replay_Window, id: u64) -
 		return false
 	}
 	replay_set(r, id)
+	return true
+}
+
+// --- Counter window (FIPS format) ---
+//
+// The counter starts at a random value and wraps at 2^64, and 0 is valid. All
+// tests use the signed 64-bit distance `d = (i64)(p - h)` to the highest
+// accepted counter `h`, so the wrap needs no special case:
+//
+//   empty window       accept; h = p
+//   d >= 2^32          drop (a correct sender cannot get that far ahead)
+//   d > 0              accept; the window moves up
+//   h - p >= size      drop (too old)
+//   otherwise          accept once
+//
+// The ring position is `p & mask` here too: the mask divides 2^64, so the
+// positions stay in step through the wrap.
+
+// Largest forward step of the counter window.
+CTR_MAX_STEP :: (u64(1) << 32) - 1
+
+// Would this counter be accepted? Does not change the window.
+ctr_check :: #force_inline proc "contextless" (r: ^Replay_Window, p: u64) -> bool {
+	if r.mask == 0 {
+		return false
+	}
+	if !r.started {
+		return true
+	}
+	d := p - r.top // wraps
+	if i64(d) > 0 {
+		return d <= CTR_MAX_STEP
+	}
+	if r.top - p > r.mask { 	// age >= size
+		return false
+	}
+	pos := p & r.mask
+	return r.bits[pos >> 6] & (u64(1) << (pos & 63)) == 0
+}
+
+// Marks a counter that `ctr_check` has accepted.
+@(private)
+ctr_set :: #force_inline proc "contextless" (r: ^Replay_Window, p: u64) {
+	if !r.started {
+		r.started = true
+		r.bits = {}
+		r.top = p
+	} else if d := p - r.top; i64(d) > 0 {
+		if d > r.mask {
+			r.bits = {}
+		} else {
+			for i in 1 ..= d {
+				pos := (r.top + i) & r.mask
+				r.bits[pos >> 6] &~= u64(1) << (pos & 63)
+			}
+		}
+		r.top = p
+	}
+	pos := p & r.mask
+	r.bits[pos >> 6] |= u64(1) << (pos & 63)
+}
+
+// Check and commit in one step. True if the counter was fresh.
+ctr_accept :: #force_inline proc "contextless" (r: ^Replay_Window, p: u64) -> bool {
+	if !ctr_check(r, p) {
+		return false
+	}
+	ctr_set(r, p)
 	return true
 }

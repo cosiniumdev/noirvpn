@@ -1389,6 +1389,15 @@ dco_service_reach :: proc(d: ^Daemon) -> bool {
 	return true
 }
 
+// The data format of the config is one that the backends do not have: the FIPS
+// format (`data-format fips`, or FIPS mode) runs in this process only. A daemon
+// that starts with this config has `datapath userspace` from the config build.
+// A service profile gets the data path of the service config back, so this
+// check holds the data path of its connections here.
+dco_format_blocks :: proc "contextless" (cl: ^config.Client_Config) -> bool {
+	return cl.data_format == .Fips
+}
+
 // True if this attempt's data channel is the service's: the run wants it, it is
 // reachable now, and it handles the transport. Else the attempt runs in this
 // process. Call before the session is created (`ext_data` depends on
@@ -1403,6 +1412,11 @@ dco_for_attempt :: proc(d: ^Daemon, proto: config.Proto, tls: bool) -> bool {
 	if d.cfg.disable_dco {
 		// A profile of the client service with `disable-dco` (service_install
 		// logs it once).
+		return false
+	}
+	if dco_format_blocks(d.cfg) {
+		// A profile of the client service with the FIPS data format
+		// (service_install logs it once).
 		return false
 	}
 	if c.skip {
@@ -1955,7 +1969,7 @@ daemon_datapath :: proc(d: ^Daemon) -> string {
 	if name, ok := client_datapath(d); ok {
 		return name
 	}
-	return dco_datapath_name(d.dco.kind) if d.dco.want && !d.dco.lost && !d.cfg.disable_dco else "userspace"
+	return dco_datapath_name(d.dco.kind) if d.dco.want && !d.dco.lost && !d.cfg.disable_dco && !dco_format_blocks(d.cfg) else "userspace"
 }
 
 // The `datapath` of `client.state`: where the current attempt runs, or the last

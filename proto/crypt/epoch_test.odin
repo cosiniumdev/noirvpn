@@ -309,7 +309,7 @@ epoch_packets_match_the_key_schedule :: proc(t: ^testing.T) {
 	defer tx_destroy(&tx)
 
 	chain: keys.Epoch_Key
-	_ = keys.epoch_send_init(&chain, cm.send.e1[:], 32)
+	_ = keys.epoch_send_init(&chain, keys.epoch_root(&cm.send), 32)
 	pt := payload(100)
 	for epoch in 1 ..= 8 {
 		if epoch > 1 {

@@ -3,6 +3,8 @@
 
 package ossl
 
+import "core:log"
+import "core:strings"
 import "core:testing"
 
 // The encrypted keys of testdata/README.md ("keypass_*"), with the certificate
@@ -32,6 +34,18 @@ PLAIN_CERT := #load("testdata/p256_server.crt.pem")
 @(private = "file")
 PASS := "noir-test-pass"
 
+// FIPS mode: a key in the legacy form gives `.Legacy_Key_Fips` whatever the
+// passphrase (its key derivation is MD5). The log says so.
+@(private = "file")
+legacy_in_fips :: proc(t: ^testing.T, l: Locked, err: Error, loc := #caller_location) -> bool {
+	if !fips_mode() || !strings.contains(string(l.key), "Proc-Type: 4,ENCRYPTED") {
+		return false
+	}
+	testing.expectf(t, err == .Legacy_Key_Fips, "%s: FIPS mode: %v", l.name, err, loc = loc)
+	log.warnf("FIPS mode: %s gives Legacy_Key_Fips (no MD5 in the FIPS provider), checked instead of the decryption", l.name)
+	return true
+}
+
 // True when a server context takes the certificate and the key (the key
 // belongs to the certificate).
 @(private = "file")
@@ -48,6 +62,9 @@ keypass_right_passphrase :: proc(t: ^testing.T) {
 	for l in LOCKED {
 		testing.expectf(t, key_pem_encrypted(l.key), "%s: seen as encrypted", l.name)
 		plain, err := key_pem_decrypt(l.key, transmute([]u8)PASS)
+		if legacy_in_fips(t, l, err) {
+			continue
+		}
 		testing.expectf(t, err == .None, "%s: decrypt: %v", l.name, err)
 		if err != .None {
 			continue
@@ -62,6 +79,9 @@ keypass_right_passphrase :: proc(t: ^testing.T) {
 keypass_wrong_passphrase :: proc(t: ^testing.T) {
 	for l in LOCKED {
 		plain, err := key_pem_decrypt(l.key, transmute([]u8)string("not-the-pass"))
+		if legacy_in_fips(t, l, err) {
+			continue
+		}
 		testing.expectf(t, err == .Bad_Passphrase, "%s: wrong passphrase: %v", l.name, err)
 		testing.expect(t, plain == nil)
 	}
@@ -71,6 +91,9 @@ keypass_wrong_passphrase :: proc(t: ^testing.T) {
 keypass_no_passphrase :: proc(t: ^testing.T) {
 	for l in LOCKED {
 		_, err := key_pem_decrypt(l.key, nil)
+		if legacy_in_fips(t, l, err) {
+			continue
+		}
 		testing.expectf(t, err == .Key_Encrypted, "%s: no passphrase: %v", l.name, err)
 		// The TLS context never asks: it reports the key as encrypted.
 		testing.expectf(t, key_fits(l.cert, l.key) == .Key_Encrypted, "%s: context with the encrypted key", l.name)

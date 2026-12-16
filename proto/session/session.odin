@@ -202,6 +202,10 @@ Push_Filter :: #type proc(user: rawptr, options: string, out: []u8) -> (n: int, 
 // Called before each new TLS session starts. See `Config.tls_prepare`.
 Tls_Prepare :: #type proc(user: rawptr, ctx: ^ossl.Tls_Ctx)
 
+// Called when a server admits a client: at the key-method message and again
+// before the keys of the session go live. See `Config.tls_admit`.
+Tls_Admit :: #type proc(user: rawptr, sess: ^ossl.Tls_Session) -> bool
+
 // Settings of a session. Zero values mean the default written next to each
 // field. `session_init` copies what it needs, so strings, slices and key
 // structs may go away afterwards.
@@ -243,6 +247,14 @@ Config :: struct {
 	// session; `tls_prepare_user` must stay valid as long.
 	tls_prepare:          Tls_Prepare,
 	tls_prepare_user:     rawptr,
+	// Server only. Called with the TLS session of the client at the key-method
+	// message and again before the data keys go live (after a late reply to
+	// `Auth_Request` too). Return false to refuse: the session fails like a
+	// refused handshake (`ossl.tls_session_rejudge` sets the reason and text).
+	// It sees the lists as they are now, so a certificate that was accepted
+	// under an older list does not become a session. Gets `tls_prepare_user`.
+	// Same thread as the handshakes.
+	tls_admit:            Tls_Admit,
 
 	// ---- login ----
 	// At most 127 bytes each. Both empty: certificate-only login.
@@ -259,6 +271,19 @@ Config :: struct {
 	// `.Dns_Option_V2`. Without `.Data_Epoch` the server never pushes `aead-epoch`,
 	// and a push of it is a server error.
 	iv_proto:             push.Iv_Proto,
+	// `pq-level secure`. The session then:
+	// - runs TLS 1.3 with AES-256 and SHA-384 only, and ML-DSA-87 signatures only (a
+	//   `tls_ctx` of the caller must have these settings already)
+	// - uses the epoch data format only with the SHA-384 key chain, else baseline
+	// The caller sets `ciphers` and `tls_groups`.
+	pq_secure:            bool,
+	// FIPS mode (or `data-format fips`): the client announces `IV_NOIR_EPOCH=fips`
+	// and no other epoch format, and ends the connection unless the server
+	// pushes `aead-epoch-fips`. Needs AES-256-GCM in `ciphers` and the user-space
+	// data path.
+	fips_format:          bool,
+	// FIPS mode: TLS 1.3 with TLS_AES_256_GCM_SHA384 only (`tls_fips`).
+	fips_tls:             bool,
 	// IV_VER and IV_PLAT. Default "noirvpn" and "linux".
 	version:              string,
 	platform:             string,
@@ -358,6 +383,10 @@ DEFAULT_IV_PROTO :: push.Iv_Proto{
 	.Dyn_Tls_Crypt,
 	.Data_Epoch,
 }
+
+// The TLS 1.3 suite of `pq_secure`. Its hash is also the hash of the TLS exporter,
+// the source of all data keys.
+PQ_SECURE_SUITE :: "TLS_AES_256_GCM_SHA384"
 
 // Bits that `session_init` refuses to send, because the feature is not here.
 UNSUPPORTED_IV_PROTO :: push.Iv_Proto{.Push_Update, .Ncp_P2p}
@@ -585,7 +614,7 @@ Session :: struct {
 	push_deadline_on: bool,
 	cipher:          push.Cipher,
 	flags:           push.Protocol_Flags,
-	format:          keys.Format, // data packet format of every key of this session (`aead-epoch`)
+	format:          keys.Format, // data packet format of every key of this session (the epoch flags)
 	peer_id:         u32,
 	ping:            int, // seconds, 0 off
 	ping_restart:    int,

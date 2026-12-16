@@ -238,6 +238,16 @@ class Round3OptionsTest(unittest.TestCase):
         self.assertEqual([c[0] for c in self.opts["pq-mode"]["choices"]], ["", "off", "prefer", "require"])
         self.assertEqual(self.opts["pq-mode"]["choices"][0][1], "Default (prefer)")
 
+    def test_pq_level(self):
+        o = self.opts["pq-level"]
+        self.assertEqual(o["accepts"], ["default", "secure"])
+        self.assertEqual([c[0] for c in o["choices"]], ["", "secure"])
+        for text, want in (("", False), ("pq-level default\n", False), ("pq-level secure\n", True),
+                           ("pq-level secure\npq-level default\n", False),
+                           ("pq-level default\npq-level secure\n", True), ("# pq-level secure\n", False)):
+            self.assertEqual(optforms.pq_secure(ovpnconf.Config.parse(text)), want, text)
+        self.assertTrue(optforms.pq_secure({"pq-level": [["secure"]]}))
+
     def cipher_form(self, ticked, existing=None):
         form = {"v.cipher." + c: "on" for c in ticked}
         cfg = ovpnconf.Config.parse(existing) if existing is not None else None
@@ -285,3 +295,270 @@ class Round3OptionsTest(unittest.TestCase):
         self.assertEqual(v["proto"], [["tls-server"]])
         v, _ = optforms.parse_form({"v.tls": "on", "o.proto": "udp"}, self.opts)
         self.assertEqual(v["proto"], [["tls-server"]])
+
+
+class MatchOptionsTest(unittest.TestCase):
+    """The options blocked-serials and client-cert-match, and the rule rows of the form."""
+
+    def setUp(self):
+        self.opts = optforms.all_options()
+
+    def rows(self, *rules, **extra):
+        """A posted form with the rule rows. Each rule is (field, type, value)."""
+        form = {"v.match": "1"}
+        for n, (field, typ, value) in enumerate(rules):
+            form["v.match.%d.field" % n] = field
+            form["v.match.%d.type" % n] = typ
+            form["v.match.%d.value" % n] = value
+        form.update(extra)
+        return form
+
+    def written(self, form, old=""):
+        cfg = ovpnconf.Config.parse(old)
+        v, e = optforms.parse_form(form, self.opts, cfg)
+        optforms.apply_values(cfg, v, self.opts)
+        return cfg.render(), e
+
+    def test_options_are_in_the_form_data(self):
+        groups = {o["name"]: g["id"] for g in optforms.load_options()["groups"] for o in g["options"]}
+        for name, label in (("blocked-serials", "Blocked certificate serials"),
+                            ("client-cert-match", "Client certificate rules")):
+            o = self.opts[name]
+            self.assertEqual(groups[name], "identity")
+            self.assertEqual(o["label"], label)
+            self.assertEqual(o["applies"], "server")
+            self.assertEqual(o["status"], "new")
+            self.assertTrue(o["note"])
+        self.assertTrue(self.opts["blocked-serials"]["path"])
+        self.assertFalse(self.opts["blocked-serials"]["repeat"])
+        self.assertIsNone(self.opts["blocked-serials"]["virtual"])
+        self.assertEqual((self.opts["blocked-serials"]["min"], self.opts["blocked-serials"]["max"]), (1, 1))
+        cm = self.opts["client-cert-match"]
+        self.assertTrue(cm["repeat"])
+        self.assertEqual(cm["virtual"], "match")
+        self.assertEqual((cm["min"], cm["max"]), (3, 3))
+
+    def test_new_servers_do_not_get_the_options(self):
+        d = optforms.defaults("srv", "/etc/x")
+        self.assertNotIn("blocked-serials", d)
+        self.assertNotIn("client-cert-match", d)
+
+    def test_blocked_serials_is_a_plain_path(self):
+        v, e = optforms.parse_form({"o.blocked-serials": "/etc/noirvpn/blocked.txt"}, self.opts)
+        self.assertEqual((v, e), ({"blocked-serials": [["/etc/noirvpn/blocked.txt"]]}, []))
+        v, e = optforms.parse_form({"o.blocked-serials": "/a b/blocked.txt"}, self.opts)
+        self.assertEqual(len(e), 1)
+        v, e = optforms.parse_form({"o.blocked-serials": '"/a b/blocked.txt"'}, self.opts)
+        self.assertEqual(v["blocked-serials"], [["/a b/blocked.txt"]])
+        text, e = self.written({"o.blocked-serials": '"/a b/blocked.txt"', "o.port": "1"}, "port 1\n")
+        self.assertEqual(text, 'port 1\nblocked-serials "/a b/blocked.txt"\n')
+        text, e = self.written({"o.blocked-serials": "", "o.port": "1"}, "blocked-serials /x\nport 1\n")
+        self.assertEqual(text, "port 1\n")
+
+    def test_rows_make_lines_in_order(self):
+        form = self.rows(("ou", "exact", "Staff"), ("san-dns", "domain", "example.com"), ("cn", "exact", "Ann"))
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertEqual(e, [])
+        self.assertEqual(v["client-cert-match"], [["ou", "exact", "Staff"],
+                                                 ["san-dns", "domain", "example.com"], ["cn", "exact", "Ann"]])
+        form["o.port"] = "1"
+        text, _ = self.written(form, "port 1\n")
+        self.assertEqual(text, "port 1\nclient-cert-match ou exact Staff\n"
+                               "client-cert-match san-dns domain example.com\nclient-cert-match cn exact Ann\n")
+
+    def test_rows_are_ordered_by_their_number(self):
+        form = {"v.match": "1"}
+        for n, value in ((10, "ten"), (2, "two"), (9, "nine")):
+            form.update({"v.match.%d.field" % n: "cn", "v.match.%d.type" % n: "exact", "v.match.%d.value" % n: value})
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertEqual([r[2] for r in v["client-cert-match"]], ["two", "nine", "ten"])
+
+    def test_every_field_and_type(self):
+        for field, types in optforms.MATCH_ALLOWED.items():
+            for typ in ("exact", "domain"):
+                v, e = optforms.parse_form(self.rows((field, typ, "x.example")), self.opts)
+                if typ in types:
+                    self.assertEqual((v["client-cert-match"], e), ([[field, typ, "x.example"]], []), (field, typ))
+                else:
+                    self.assertEqual(len(e), 1, (field, typ))
+                    self.assertIn("does not fit %s" % field, e[0])
+        self.assertEqual(sorted(optforms.MATCH_ALLOWED), sorted(f for f, _ in optforms.MATCH_FIELDS))
+
+    def test_value_with_spaces_is_quoted(self):
+        text, e = self.written(self.rows(("ou", "exact", "Sales Dept"), ("o", "exact", 'Acme "Co" #1')), "")
+        self.assertEqual(e, [])
+        self.assertEqual(text, 'client-cert-match ou exact "Sales Dept"\n'
+                               'client-cert-match o exact "Acme \\"Co\\" #1"\n')
+        cfg = ovpnconf.Config.parse(text)
+        self.assertEqual(cfg.get("client-cert-match"), [["ou", "exact", "Sales Dept"], ["o", "exact", 'Acme "Co" #1']])
+        text, _ = self.written(self.rows(("cn", "exact", "#x")), "")
+        self.assertEqual(ovpnconf.Config.parse(text).get("client-cert-match"), [["cn", "exact", "#x"]])
+
+    def test_value_is_trimmed_and_domain_is_left_as_typed(self):
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "  Ann  "), ("san-dns", "domain", ".example.com"),
+                                             ("san-email", "domain", "@example.com")), self.opts)
+        self.assertEqual(e, [])
+        self.assertEqual([r[2] for r in v["client-cert-match"]], ["Ann", ".example.com", "@example.com"])
+
+    def test_bad_rows_are_errors(self):
+        cases = [
+            (("dns", "exact", "x"), "unknown field 'dns'; use cn, ou, o, san-dns, san-email, san-upn, san-uri"),
+            (("", "exact", "x"), "unknown field ''"),
+            (("cn", "prefix", "x"), "unknown type 'prefix'; use exact or domain"),
+            (("cn", "", "x"), "unknown type ''"),
+            (("ou", "domain", "x"), "the type domain does not fit ou; use exact"),
+            (("o", "domain", "x"), "does not fit o"),
+            (("san-uri", "domain", "x"), "does not fit san-uri"),
+            (("cn", "domain", "."), "the value is empty after the leading '.'"),
+            (("san-dns", "domain", "@"), "the value is empty after the leading '@'"),
+            (("cn", "exact", "a\x00b"), "control character"),
+            (("cn", "exact", "a\nb"), "control character"),
+            (("cn", "exact", "a\x1bb"), "control character"),
+        ]
+        for rule, why in cases:
+            v, e = optforms.parse_form(self.rows(rule), self.opts)
+            self.assertEqual(len(e), 1, rule)
+            self.assertTrue(e[0].startswith("client-cert-match: rule 1: "), e)
+            self.assertIn(why, e[0], rule)
+
+    def test_a_line_break_cannot_add_a_line(self):
+        form = self.rows(("cn", "exact", "x\nport 1\nup /bin/evil"))
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertTrue(e)
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": "cn exact x\nup /bin/evil"}, self.opts)
+        self.assertTrue(e)
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": 'cn exact "x\nup /bin/evil"'}, self.opts)
+        self.assertTrue(e)
+
+    def test_blank_rows_are_ignored(self):
+        form = self.rows(("cn", "exact", ""), ("ou", "exact", "Staff"), ("san-dns", "domain", "   "))
+        v, e = optforms.parse_form(form, self.opts)
+        self.assertEqual((v["client-cert-match"], e), ([["ou", "exact", "Staff"]], []))
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "")), self.opts)
+        self.assertEqual((v, e), ({}, []))
+
+    def test_the_size_limits(self):
+        v, e = optforms.parse_form(self.rows(*[("cn", "exact", "n%d" % i) for i in range(32)]), self.opts)
+        self.assertEqual((len(v["client-cert-match"]), e), (32, []))
+        v, e = optforms.parse_form(self.rows(*[("cn", "exact", "n%d" % i) for i in range(33)]), self.opts)
+        self.assertEqual(e, ["client-cert-match: at most 32 rules, got 33"])
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "a" * 255)), self.opts)
+        self.assertEqual(e, [])
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "a" * 256)), self.opts)
+        self.assertEqual(len(e), 1)
+        self.assertIn("longer than 255 bytes", e[0])
+        # the limit is in bytes: 128 characters of 2 bytes are 256 bytes
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "é" * 128)), self.opts)
+        self.assertEqual(len(e), 1)
+        v, e = optforms.parse_form(self.rows(("cn", "exact", "é" * 127)), self.opts)
+        self.assertEqual(e, [])
+        # a blank row does not count towards the limit
+        rules = [("cn", "exact", "n%d" % i) for i in range(32)] + [("cn", "exact", "")]
+        v, e = optforms.parse_form(self.rows(*rules), self.opts)
+        self.assertEqual(e, [])
+
+    def test_all_errors_are_listed(self):
+        v, e = optforms.parse_form(self.rows(("x", "exact", "a"), ("cn", "exact", "ok"), ("ou", "domain", "b")), self.opts)
+        self.assertEqual(len(e), 2)
+        self.assertIn("rule 1:", e[0])
+        self.assertIn("rule 3:", e[1])
+        # the rows come back as typed, for the form to show again
+        self.assertEqual(v["client-cert-match"], [["x", "exact", "a"], ["cn", "exact", "ok"], ["ou", "domain", "b"]])
+
+    def test_existing_lines_stay(self):
+        old = ("# the server\nport 1194\nclient-cert-match ou exact Staff\nverb 3\n"
+               "client-cert-match san-dns domain vpn.example.com\n# end\nclient-cert-match cn exact \"Ann Lee\"\n")
+        cfg = ovpnconf.Config.parse(old)
+        form = {"o.port": "1194", "o.verb": "3"}
+        rows = optforms.match_rows(cfg.get("client-cert-match"))
+        form["v.match"] = "1"
+        for n, r in enumerate(rows):
+            form.update({"v.match.%d.field" % n: r["field"], "v.match.%d.type" % n: r["type"],
+                         "v.match.%d.value" % n: r["value"]})
+        # one blank row, as the page has
+        form.update({"v.match.3.field": "cn", "v.match.3.type": "exact", "v.match.3.value": ""})
+        text, e = self.written(form, old)
+        self.assertEqual(e, [])
+        self.assertEqual(text, old)
+
+    def test_change_one_rule_and_keep_the_rest(self):
+        old = "port 1\n# note\nclient-cert-match ou exact Staff\nclient-cert-match cn exact Ann\nverb 2\n"
+        text, e = self.written(self.rows(("ou", "exact", "Staff"), ("cn", "exact", "Bob"), ("o", "exact", "Acme"),
+                                         **{"o.port": "1", "o.verb": "2"}), old)
+        self.assertEqual(e, [])
+        self.assertEqual(text, "port 1\n# note\nclient-cert-match ou exact Staff\nclient-cert-match cn exact Bob\n"
+                               "client-cert-match o exact Acme\nverb 2\n")
+
+    def test_remove_all_rows_removes_the_lines(self):
+        old = "port 1\nclient-cert-match ou exact Staff\nclient-cert-match cn exact Ann\n"
+        text, e = self.written({"v.match": "1", "o.port": "1"}, old)
+        self.assertEqual((text, e), ("port 1\n", []))
+        # all values blank
+        text, e = self.written(self.rows(("cn", "exact", ""), ("ou", "exact", ""), **{"o.port": "1"}), old)
+        self.assertEqual((text, e), ("port 1\n", []))
+
+    def test_a_form_without_the_editor_keeps_the_lines(self):
+        old = "port 1\nclient-cert-match ou exact Staff\nclient-cert-match cn exact Ann\n"
+        text, e = self.written({"o.port": "2"}, old)
+        self.assertEqual((text, e), (old.replace("port 1", "port 2"), []))
+        # a new server has no lines
+        v, e = optforms.parse_form({"o.port": "2"}, self.opts)
+        self.assertNotIn("client-cert-match", v)
+
+    def test_the_plain_field_is_not_used(self):
+        old = "client-cert-match ou exact Staff\n"
+        text, e = self.written({"o.client-cert-match": "cn exact Evil\nou exact Evil2"}, old)
+        self.assertEqual((text, e), (old, []))
+        text, e = self.written(self.rows(("cn", "exact", "Ann"), **{"o.client-cert-match": "cn exact Evil"}), old)
+        self.assertEqual((text, e), ("client-cert-match cn exact Ann\n", []))
+
+    def test_rows_of_a_config(self):
+        rows = optforms.match_rows([["cn", "exact", "Ann"], ["a", "b"], ["x", "y", "z"], []])
+        self.assertEqual(rows[0], {"field": "cn", "type": "exact", "value": "Ann", "raw": None})
+        self.assertEqual(rows[1]["raw"], "a b")
+        self.assertEqual(rows[2], {"field": "x", "type": "y", "value": "z", "raw": None})
+        self.assertEqual(rows[3]["raw"], "")
+        self.assertEqual(optforms.match_rows(None), [])
+        self.assertEqual(optforms.match_rows([["a", "b", "c", "d e"]])[0]["raw"], 'a b c "d e"')
+
+    def test_lines_that_the_form_cannot_show_are_kept_or_refused(self):
+        # a line with a wrong number of arguments is a raw row: it comes back as typed text
+        for raw in ("cn exact", "cn exact a b"):
+            v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": raw}, self.opts)
+            self.assertEqual(len(e), 1, raw)
+            self.assertIn("needs FIELD TYPE VALUE", e[0])
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": 'cn exact "x'}, self.opts)
+        self.assertEqual(len(e), 1)
+        # the user fixes the line in the raw row
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": 'cn exact "Ann Lee"'}, self.opts)
+        self.assertEqual((v["client-cert-match"], e), ([["cn", "exact", "Ann Lee"]], []))
+        # a user clears it: the line goes
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": "  "}, self.opts)
+        self.assertEqual((v, e), ({}, []))
+        # a raw row with three arguments gets the same checks as a normal row
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": "ou domain x"}, self.opts)
+        self.assertEqual(len(e), 1)
+        v, e = optforms.parse_form({"v.match": "1", "v.match.0.raw": 'cn exact ""'}, self.opts)
+        self.assertEqual(len(e), 1)
+        self.assertIn("the value is empty", e[0])
+
+    def test_odd_lines_make_an_error_and_are_not_dropped(self):
+        old = "client-cert-match dns exact x\nclient-cert-match ou domain y\n"
+        cfg = ovpnconf.Config.parse(old)
+        rows = optforms.match_rows(cfg.get("client-cert-match"))
+        form = {"v.match": "1"}
+        for n, r in enumerate(rows):
+            form.update({"v.match.%d.field" % n: r["field"], "v.match.%d.type" % n: r["type"],
+                         "v.match.%d.value" % n: r["value"]})
+        v, e = optforms.parse_form(form, self.opts, cfg)
+        self.assertEqual(len(e), 2)
+        self.assertEqual(v["client-cert-match"], [["dns", "exact", "x"], ["ou", "domain", "y"]])
+
+    def test_new_config_writes_the_rules(self):
+        vals = optforms.defaults("srv", "/etc/x")
+        vals["client-cert-match"] = [["cn", "exact", "Ann Lee"]]
+        vals["blocked-serials"] = [["/etc/x/blocked.txt"]]
+        text = optforms.new_config(vals).render()
+        self.assertIn('\nclient-cert-match cn exact "Ann Lee"\n', text)
+        self.assertIn("\nblocked-serials /etc/x/blocked.txt\n", text)
+        self.assertEqual(ovpnconf.Config.parse(text).get("client-cert-match"), [["cn", "exact", "Ann Lee"]])

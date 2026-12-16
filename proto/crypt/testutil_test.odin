@@ -5,6 +5,7 @@ package crypt
 
 import "core:encoding/hex"
 import "core:encoding/json"
+import "core:log"
 import "core:testing"
 import "noir:proto/keys"
 import "noir:proto/ossl"
@@ -130,14 +131,24 @@ make_pair :: proc(
 	key_id: u8 = 0,
 	seed: u8 = 1,
 	opts: Key_Options = {},
+	loc := #caller_location,
 ) -> (
 	client, server: Data_Key,
 	ok: bool,
 ) {
+	// The FIPS format has AES-256-GCM only: a loop over ciphers tests it with that.
+	cipher := cipher
+	if format == .Fips {
+		cipher = .AES_256_GCM
+	}
+	if skip_cipher(cipher, loc) {
+		return
+	}
 	export := fake_export(seed)
 	defer keys.export_wipe(export[:])
-	cm, cerr := keys.derive_material(export[:], .Client, cipher)
-	sm, serr := keys.derive_material(export[:], .Server, cipher)
+	hash := keys.Epoch_Hash.Kbkdf_Sha384 if format == .Fips else .Sha256
+	cm, cerr := keys.derive_material(export[:], .Client, cipher, hash)
+	sm, serr := keys.derive_material(export[:], .Server, cipher, hash)
 	defer keys.material_wipe(&cm)
 	defer keys.material_wipe(&sm)
 	if !testing.expect_value(t, cerr, keys.Error.None) || !testing.expect_value(t, serr, keys.Error.None) {
@@ -151,4 +162,14 @@ make_pair :: proc(
 		return
 	}
 	return client, server, true
+}
+
+// FIPS mode (a `test-fips` run): a cipher that the FIPS provider does not have
+// is skipped, and the log says so.
+skip_cipher :: proc(cipher: ossl.Aead_Cipher, loc := #caller_location) -> bool {
+	if cipher == .CHACHA20_POLY1305 && ossl.fips_mode() {
+		log.warnf("skipped in FIPS mode: the FIPS provider has no ChaCha20-Poly1305 (%v)", loc)
+		return true
+	}
+	return false
 }

@@ -72,7 +72,7 @@ Peer_View :: struct {
 	vpn4:         Maybe([4]u8),
 	vpn6:         Maybe([16]u8),
 	cipher:       string,
-	data_format:  string, // "baseline" or "epoch"; empty before the session is active
+	data_format:  string, // "baseline", "epoch" or "epoch-sha384"; empty before the session is active
 	handshake:    ossl.Tls_Summary, // what the last TLS handshake agreed; ok is false before
 	connected_at: Maybe(time.Time),
 	bytes_in:     u64,

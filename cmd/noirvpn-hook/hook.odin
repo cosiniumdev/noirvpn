@@ -52,6 +52,8 @@ hook_run :: proc(cfg: ^Config, url: string, stop: ^Stop, log: ^Logger, base: []s
 	) // fmt: skip
 
 	for !stop_requested(stop) {
+		// Free the temporary memory of each pass; what was allocated before the loop stays.
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		ev, serr := bus.next_event(&sub, EVENT_POLL)
 		switch serr {
 		case .None:

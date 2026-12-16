@@ -401,6 +401,8 @@ def field_html(o, values, info=None):
         return dco_html(o, cur)
     if o.get("virtual") == "ciphers":
         return ciphers_html(o, cur)
+    if o.get("virtual") == "match":
+        return match_html(o, cur)
     if o["max"] == 0:
         chk = " checked" if cur else ""
         return ('<div class="field"%s><label class="frow"><span class="fcheck"><input type="checkbox" '
@@ -463,6 +465,60 @@ def ciphers_html(o, cur):
     tip = ' title="%s"' % esc(o["note"]) if o["note"] else ""
     return ('<div class="field"%s><div class="frow cipherrow"><span>%s</span><span class="ciphers">%s%s</span>%s</div></div>'
             % (tip, name_text(o), boxes, more, default_text(o)))
+
+
+def match_select(name, items, current, exact_only=False):
+    """A dropdown of (value, text) items. A current value that is not in the list stays, selected."""
+    rows = list(items)
+    if current and current not in [v for v, _ in rows]:
+        rows.append((current, current))
+    return '<select name="%s">%s</select>' % (name, "".join(
+        '<option value="%s"%s%s>%s</option>' % (
+            esc(v), " selected" if v == current else "",
+            " disabled" if exact_only and v == "domain" and v != current else "", esc(t))
+        for v, t in rows))
+
+
+def match_row_html(n, row):
+    """One rule row of the editor. n is the number in the names of its fields."""
+    base = "v.match.%s" % n
+    if row.get("raw") is not None:
+        return ('<div class="matchrow matchraw" data-n="%s"><input name="%s.raw" value="%s" class="mono">'
+                '<span class="muted">This line does not have the form FIELD TYPE VALUE. '
+                'Change it, or remove it.</span>'
+                '<button type="button" class="btn btn-sm" data-act="match-remove">Remove</button></div>'
+                % (n, base, esc(row["raw"])))
+    field = row.get("field") or optforms.MATCH_FIELDS[0][0]
+    typ = row.get("type") or optforms.MATCH_TYPES[0][0]
+    exact_only = field in optforms.MATCH_ALLOWED and "domain" not in optforms.MATCH_ALLOWED[field]
+    return ('<div class="matchrow" data-n="%s">%s%s<input name="%s.value" value="%s" class="mono" '
+            'maxlength="255" placeholder="Value" aria-label="Value">'
+            '<button type="button" class="btn btn-sm" data-act="match-remove">Remove</button></div>'
+            % (n, match_select(base + ".field", optforms.MATCH_FIELDS, field),
+               match_select(base + ".type", optforms.MATCH_TYPES, typ, exact_only),
+               base, esc(row.get("value") or "")))
+
+
+def match_html(o, cur):
+    """The rule editor of client-cert-match: a row for each line, one blank row, and Add and Remove.
+
+    The marker "v.match" tells the server that the editor was in the form, so that a form with
+    no row means no rule. The template holds a blank row for the Add button (app.js).
+    """
+    rows = optforms.match_rows(cur)
+    n = len(rows)
+    shown = "".join(match_row_html(i, r) for i, r in enumerate(rows)) + match_row_html(n, {})
+    tpl = match_row_html("__N__", {})
+    tip = ' title="%s"' % esc(o["note"]) if o["note"] else ""
+    return ('<div class="field matchbox"%s><div class="matchhead"><span>%s</span>%s</div>'
+            '<p class="hint">The client certificate must match these rules. Rules for one field are '
+            'alternatives, and each field that has a rule must match. '
+            '<a href="/help#client-rules" hx-get="/help#client-rules" hx-push-url="true">More in Help</a></p>'
+            '<input type="hidden" name="v.match" value="1">'
+            '<div class="matchrows">%s</div>'
+            '<button type="button" class="btn btn-sm" data-act="match-add">Add rule</button>'
+            '<template class="matchtpl">%s</template></div>'
+            % (tip, name_text(o), default_text(o), shown, tpl))
 
 
 def dco_html(o, cur):
@@ -545,8 +601,10 @@ def _key_select(field, label, current):
     return '<label>%s<select name="%s">%s</select></label>' % (label, field, opts)
 
 
-def key_type_select(current, client_current=None):
+def key_type_select(current, client_current=None, pq_secure=False):
     """The key of the CA and the server, and the key of new client certificates."""
+    if pq_secure:
+        return '<p class="fixed">Key type: <b>ML-DSA-87</b> (required by <code>pq-level secure</code>)</p>'
     return (_key_select("key_type", "Key type of the CA and server", current or pki.DEFAULT_KEY_TYPE)
             + _key_select("client_key_type", "Key type of new clients",
                           client_current or pki.DEFAULT_CLIENT_KEY_TYPE))
@@ -578,7 +636,7 @@ def config_form_html(server, options, values, unmanaged, blocks, externals_text,
         '<textarea name="externals" rows="3" class="mono">%s</textarea></label>%s%s</div>'
         '<div class="card"><h3>Server options</h3>%s</div>%s'
         '<button class="btn btn-primary">Preview changes</button></form>'
-        % (esc(server), esc(externals_text), key_type_select(key_type, client_key_type) if key_type else "",
+        % (esc(server), esc(externals_text), key_type_select(key_type, client_key_type, optforms.pq_secure(values)) if key_type else "",
            clients_select(clients) if clients else "",
            option_fields(options, values, certs), extra))
 
@@ -661,10 +719,11 @@ def create_form_html(options, values, externals_text, name, errors=(), output=""
         '<h4>Server options</h4>%s</div></div>'
         '<button class="btn btn-primary">Create server</button></form>'
         % (" checked" if essentials else "", esc(name), essentials_html(ess, name), esc(externals_text),
-           key_type_select(key_type, client_key_type), option_fields(options, values, outer_self=outer_self)))
+           key_type_select(key_type, client_key_type, optforms.pq_secure(values)),
+           option_fields(options, values, outer_self=outer_self)))
 
 
-def diff_html(diff, check_ok, check_out, pending_id, server):
+def diff_html(diff, check_ok, check_out, pending_id, server, warnings=()):
     d = []
     for ln in diff.splitlines():
         cls = "add" if ln.startswith("+") and not ln.startswith("+++") else (
@@ -677,7 +736,8 @@ def diff_html(diff, check_ok, check_out, pending_id, server):
                % (esc(server), esc(json.dumps({"pending": pending_id}))))
     else:
         btn = '<p class="alert alert-error">The check found errors. The file is not written.</p>'
-    return ('<div class="card"><h3>Changes</h3><pre class="log diff">%s</pre></div>'
+    return (notes_html(warnings, "warn") +
+            '<div class="card"><h3>Changes</h3><pre class="log diff">%s</pre></div>'
             '<div class="card"><h3>Check result</h3><pre class="log">%s</pre></div>%s'
             ' <a class="btn" href="/s/%s/config" hx-get="/s/%s/config">Back to the form</a>'
             % (diffbox, esc(check_out), btn, esc(server), esc(server)))
@@ -768,7 +828,9 @@ change the reminder later on the Config page.</li>
 certificate. ML-DSA-65 is strong enough for most servers. ML-DSA-87 is the highest level, but its
 signatures are almost twice the size of ML-DSA-44 ones, so every handshake sends more data. New
 clients get ML-DSA-65 keys, or ML-DSA-44 keys when you choose ML-DSA-44. The Config page can change
-both types later, and the change applies to new certificates.</li>
+both types later, and the change applies to new certificates. If you set <b>Post-quantum level</b> to
+secure, every key is ML-DSA-87, as described in
+<a href="/help#pq-level" hx-get="/help#pq-level" hx-push-url="true">The secure post-quantum level</a>.</li>
 </ul>
 <p>The transport is how the tunnel travels over the network:</p>
 <ul>
@@ -800,6 +862,16 @@ new profiles. A certificate from a public CA gets a new key at each renewal unle
 key, for example with <code>certbot --reuse-key</code>. After a renewal, restart the server so that
 it loads the new certificate.</p>
 
+<h3 id="pq-level">The secure post-quantum level</h3>
+<p>Set <b>Post-quantum level</b> to secure, on the TLS tab of the server options, when the server must
+accept only the strongest algorithms. Every key is then ML-DSA-87: the CA, the server and each client.
+noirconf makes such keys for new profiles and refuses other key types when you add a key or sign a
+request. Handshakes send more data, and only noirvpn clients can connect.</p>
+<p>The CA and the server certificate must already be ML-DSA-87, which is what noirconf makes unless you
+chose another type. If yours are not, create a new server. When you turn the level on for a server that
+has users, their old profiles stop working, so create a new profile for each user and revoke the old
+key.</p>
+
 <h3 id="keys">Users and profiles</h3>
 <p>Each person who connects is a user. A user can have several keys, one for each device. The
 server does not store the keys themselves. It stores a pin, a short fingerprint of the public half
@@ -822,7 +894,8 @@ the server's revocation list, and the client is disconnected at once.</li>
 <h3 id="csr">Sign a certificate request</h3>
 <p>A user who wants to keep the private key on their own device can send a certificate request
 (CSR) instead of a key. The user makes it with <code>openssl req -new -key KEY.pem -out
-user.csr</code>. The key can be Ed25519, ML-DSA, EC or RSA with 2048 bits or more. Paste the request into
+user.csr</code>. The key can be Ed25519, ML-DSA, EC or RSA with 2048 bits or more, but a
+server with <code>pq-level secure</code> accepts only ML-DSA-87. Paste the request into
 <b>Sign a certificate request</b> on the user page.</p>
 <p>noirconf checks the request and refuses it if it contains a private key or if its signature is
 wrong. It then signs it with the server CA. The certificate always gets the name
@@ -869,6 +942,36 @@ need DCO. DCO moves the encryption of the data into the <code>ovpn</code> module
 kernel has no such module, the server logs a warning and uses its own data path. Worker threads do
 not apply with DCO. A config that already has <code>datapath udco</code> or
 <code>datapath auto</code> keeps that line, and the form shows only a note.</p>
+
+<h3 id="client-rules">Advanced: limit which client certificates may connect</h3>
+<p>These options belong to the Identity tab. They apply when a client gets in with a certificate
+that the CA signed. A client that gets in with a pinned key skips both of them, because the pin is the
+permission. They have no effect on a server that checks pins only.</p>
+<p><b>Client certificate rules</b> make a client certificate match values that you choose. A company CA
+often signs certificates for many uses, and only some of them are for the VPN. Each rule has a
+certificate field, a type and a value:</p>
+<ul>
+<li>The fields are the common name (CN), the organizational unit (OU), the organization (O), and the
+SAN entries: DNS name, email address, user principal name (UPN) and URI.</li>
+<li><b>equals</b> needs the same text. Upper and lower case letters of the ASCII alphabet count as
+equal.</li>
+<li><b>is in the domain</b> accepts the value itself and any name below it. With
+<code>example.com</code>, the names <code>example.com</code>, <code>pc1.example.com</code> and
+<code>ann@example.com</code> match, and <code>badexample.com</code> does not. It works for the CN
+and for the SAN DNS name, email address and UPN.</li>
+</ul>
+<p>Rules for the same field are alternatives, and each field that has a rule must match. For example,
+one rule for the OU <code>Staff</code> and two rules for the SAN DNS name accept a certificate that has
+that OU and one of the two names. Use <b>Add rule</b> to add a row and <b>Remove</b> to delete one. You
+can give up to 32 rules, and a value can have up to 255 bytes. The Preview shows the lines that
+noirconf writes.</p>
+<p><b>Blocked certificate serials</b> is the path of a text file with one serial number in hex on each
+line. A client certificate with such a serial is refused at once, also when the CA has not published a
+new revocation list. Colons, capital letters and leading zeros do not matter, and a line can have a
+comment that starts with <code>#</code>. Only the serial of the client certificate counts. The server
+reads the file again when it changes. When the file is missing or has a bad line, the server refuses
+every client that gets in with a certificate, until the file is good again. At start, such a file stops
+the server.</p>
 
 <h3>Advanced: data channel ciphers</h3>
 <p>The server accepts only AEAD ciphers: AES-256-GCM, AES-128-GCM and CHACHA20-POLY1305. With no

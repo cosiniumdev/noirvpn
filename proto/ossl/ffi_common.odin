@@ -41,6 +41,15 @@ X509_V_ERR_CERT_REJECTED :: 28
 X509_V_FLAG_CRL_CHECK :: 0x4
 X509_V_FLAG_CRL_CHECK_ALL :: 0x8
 NID_COMMON_NAME :: 13
+NID_ORGANIZATION :: 17 // organizationName
+NID_ORG_UNIT :: 18 // organizationalUnitName
+NID_SUBJECT_ALT_NAME :: 85
+// The type of a GENERAL_NAME (x509v3.h, GEN_*).
+GEN_OTHERNAME :: 0
+GEN_EMAIL :: 1
+GEN_DNS :: 2
+GEN_URI :: 6
+V_ASN1_UTF8STRING :: 12
 NID_KEY_USAGE :: 83
 NID_EXT_KEY_USAGE :: 126
 // X509_NAME_print_ex flags: XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_FN_SN | ASN1_STRFLGS_ESC_2253 | ASN1_STRFLGS_UTF8_CONVERT.
@@ -114,6 +123,9 @@ foreign lib {
 	X509_digest :: proc(x: X509, md: EVP_MD, out: [^]u8, out_len: ^cuint) -> cint ---
 	X509_get_subject_name :: proc(x: X509) -> X509_NAME --- // borrowed: valid while `x` is
 	X509_get_ext_d2i :: proc(x: X509, nid: cint, crit: ^cint, idx: ^cint) -> rawptr --- // a new object, or nil; free it with its own function
+	GENERAL_NAMES_free :: proc(names: STACK) --- // frees what X509_get_ext_d2i gave for the subject alternative name
+	GENERAL_NAME_get0_value :: proc(gen: GENERAL_NAME, type: ^cint) -> rawptr --- // borrowed; the GEN_* type goes to `type`
+	GENERAL_NAME_get0_otherName :: proc(gen: GENERAL_NAME, oid: ^ASN1_OBJECT, value: ^rawptr) -> cint --- // 1 for an otherName; both results are borrowed
 	ASN1_BIT_STRING_get_bit :: proc(s: ASN1_STRING, n: cint) -> cint ---
 	ASN1_BIT_STRING_free :: proc(s: ASN1_STRING) ---
 	EXTENDED_KEY_USAGE_free :: proc(eku: STACK) ---
@@ -136,6 +148,7 @@ foreign lib {
 	X509_STORE_set_flags :: proc(store: X509_STORE, flags: culong) -> cint ---
 	PEM_read_bio_X509_CRL :: proc(bio: BIO, x: ^X509_CRL, cb: pem_password_cb, u: rawptr) -> X509_CRL ---
 	X509_CRL_free :: proc(crl: X509_CRL) ---
+	X509_CRL_get0_by_cert :: proc(crl: X509_CRL, ret: ^rawptr, x: X509) -> cint --- // 1: the certificate is listed (the entry is borrowed)
 	X509_CRL_get0_nextUpdate :: proc(crl: X509_CRL) -> ASN1_STRING --- // borrowed; nil if the CRL has none
 	X509_CRL_get_issuer :: proc(crl: X509_CRL) -> X509_NAME --- // borrowed
 	X509_NAME_oneline :: proc(name: X509_NAME, buf: [^]u8, size: cint) -> cstring --- // with a buffer: no allocation

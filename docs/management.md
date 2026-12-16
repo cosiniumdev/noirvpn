@@ -247,7 +247,7 @@ object. All keys are present. A value that does not apply yet is `null`.
 | `real_addr`, `proto` | The address of the peer now, and `udp`, `tcp`, `tls` or `ws`. |
 | `backend` | `daemon`, `service` (`datapath udco`) or `kernel` (`datapath dco`). |
 | `vpn4`, `vpn6` | The tunnel addresses. |
-| `cipher`, `data_format` | For example `AES-256-GCM`, and `epoch` or `baseline`. |
+| `cipher`, `data_format` | For example `AES-256-GCM`, and `epoch`, `epoch-sha384`, `epoch-fips` or `baseline`. |
 | `handshake` | What the TLS handshake agreed, as in `client.tunnel_settings`, with `client_key` and `client_key_pq` for the key type of the client certificate. |
 | `connected_at` | When the session became active. |
 | `bytes_in`, `bytes_out`, `packets_in`, `packets_out` | The counters. |
@@ -273,7 +273,7 @@ Apply events as updates keyed by `session`.
 
 | Operation | Role | Daemon | What it does | Arguments |
 |-----------|------|--------|--------------|-----------|
-| `status` | read | both | Mode, version, state, and the bus position (`bus.run`, `bus.seq`). | none |
+| `status` | read | both | Mode, version, state, FIPS mode (`fips`), and the bus position (`bus.run`, `bus.seq`). | none |
 | `stats.get` | read | both | Totals and counters of the daemon, or of one peer. | `session` (server, optional) |
 | `peers.list` | read | server | A page of peer objects and the total `count`. | `all`, `name`, `limit` (1 to 2000, default 500), `offset` |
 | `peer.get` | read | server | One peer object. | `session` or `peer_id` |
@@ -320,7 +320,10 @@ the profile can reload, as for `connect`. `daemon.reload` applies the same lines
 the client gets a restart notice. `reason` (up to 128 characters) goes to the
 log and to `detail` of `peer.disconnect`. The client does not get it. With
 `serial` (a certificate serial in hex) no match is not an error: use it after
-you revoke a certificate.
+you revoke a certificate. The server reads `crl-verify` and `blocked-serials`
+again before it ends the sessions, so the client that comes back meets the new
+lists. A client that is in its handshake when a list changes is checked again
+with the new list before its session starts.
 
 ## Roles
 

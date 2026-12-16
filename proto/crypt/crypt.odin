@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Cosinium
 // SPDX-License-Identifier: Apache-2.0
 
-// Package crypt: seals and opens P_DATA_V2 data packets (baseline AEAD and epoch
-// formats), with replay
+// Package crypt: seals and opens P_DATA_V2 data packets (baseline AEAD, epoch and
+// FIPS formats), with replay
 // window, usage counters, keepalive and OCC payloads. Key bytes come from package
 // keys.
 //
@@ -11,6 +11,7 @@
 //	replay.odin    Replay_Window: sliding window by packet id
 //	baseline.odin  byte-exact seal and open of the baseline format
 //	epoch.odin     byte-exact seal and open of the epoch format
+//	fips.odin      byte-exact seal and open of the FIPS format
 //	key.odin       Tx_Key, Rx_Key, Data_Key: keys plus counters and rules
 //	payload.odin   keepalive ping, OCC messages, payload classification
 //
@@ -25,8 +26,9 @@
 // Buffers:
 // - Sealed baseline packet: `header(4) pid(4) tag(16) ciphertext`
 // - Sealed epoch packet: `header(4) epoch(2) counter(6) ciphertext tag(16)`
+// - Sealed FIPS packet: `header(4) epoch(2) counter(8) ciphertext tag(16)`
 // - In place: pass `plain` as exactly the slice of `out` where the payload goes
-//   (`out[BASELINE_HEADROOM:]`, `out[EPOCH_HEADROOM:]`), so a packet can be read
+//   (`out[BASELINE_HEADROOM:]`, `out[EPOCH_HEADROOM:]`, `out[FIPS_HEADROOM:]`), so a packet can be read
 //   from the tun device straight into place.
 // - Any other overlap of two buffers is an error.
 //
@@ -37,6 +39,9 @@
 //              AWS-LC: one Key_Ctx may serve many threads at once.
 //              OpenSSL: context holds per-call state, so each worker needs its own
 //              Key_Ctx of the same key (ossl README).
+//              FIPS format: the seal context also makes the counter. There is
+//              one for each epoch key and it has one user at a time: never copy it
+//              or make a second one for the same key (nonces would repeat).
 //   Tx_State   send counter and usage counters of one key direction.
 //   Rx_State   replay window and usage counters of one key direction.
 //
@@ -87,6 +92,10 @@ Error :: enum {
 	// The crypto library failed (not a property of the packet). The key is
 	// no longer usable.
 	Crypto,
+	// FIPS format: the provider did not mark the cipher or the key derivation
+	// as approved (`fips-indicator`). The key is no longer usable. In FIPS mode
+	// this ends the session.
+	Not_Approved,
 }
 
 // Sizes.
@@ -101,19 +110,38 @@ EPOCH_COUNTER_MAX :: (u64(1) << 48) - 1
 // Largest packet id of the baseline format (32 bits).
 BASELINE_PID_MAX :: u64(max(u32))
 
-// Extra bytes a sealed packet has over its payload.
+// Extra bytes a sealed packet has over its payload: 24 (baseline), 28 (epoch)
+// or 30 (FIPS).
 packet_overhead :: proc "contextless" (format: keys.Format) -> int {
-	if format == .Epoch {
+	switch format {
+	case .Epoch:
 		return EPOCH_HEADROOM + EPOCH_TAILROOM
+	case .Fips:
+		return FIPS_HEADROOM + FIPS_TAILROOM
+	case .Baseline:
 	}
 	return BASELINE_HEADROOM
 }
 
+// Bytes before and after the payload in a sealed packet.
+packet_room :: proc "contextless" (format: keys.Format) -> (head, tail: int) {
+	switch format {
+	case .Epoch:
+		return EPOCH_HEADROOM, EPOCH_TAILROOM
+	case .Fips:
+		return FIPS_HEADROOM, FIPS_TAILROOM
+	case .Baseline:
+	}
+	return BASELINE_HEADROOM, 0
+}
+
 // The AEAD context and implicit IV of one key and direction. Written once by
-// `key_ctx_init_*`, then only read (see the thread notes above).
+// `key_ctx_init_*`, then only read (see the thread notes above). The FIPS format
+// uses `ctr` and no IV; its seal context changes with each packet.
 Key_Ctx :: struct {
 	aead: ossl.Aead,
 	iv:   [12]u8, // baseline: bytes 4 to 11 hold the 8-byte implicit IV; epoch: all 12 bytes
+	ctr:  ossl.Aead_Ctr, // FIPS format only
 }
 
 // Baseline format: `key` is the cipher key, `iv8` the 8-byte implicit IV.
@@ -136,6 +164,18 @@ key_ctx_init_epoch :: proc(kc: ^Key_Ctx, cipher: ossl.Aead_Cipher, key, iv12: []
 	return aead_init(kc, cipher, key, dir)
 }
 
+// FIPS format: `key` is K(epoch) (AES-256), `salt` is S(epoch) (4 bytes).
+key_ctx_init_fips :: proc(kc: ^Key_Ctx, key, salt: []u8, dir: ossl.Aead_Dir) -> Error {
+	kc^ = {}
+	#partial switch ossl.aead_ctr_init(&kc.ctr, key, salt, dir) {
+	case .None:
+		return .None
+	case .Bad_Argument:
+		return .Bad_Argument
+	}
+	return .Crypto
+}
+
 @(private)
 aead_init :: proc(kc: ^Key_Ctx, cipher: ossl.Aead_Cipher, key: []u8, dir: ossl.Aead_Dir) -> Error {
 	#partial switch ossl.aead_init(&kc.aead, cipher, key, dir) {
@@ -150,6 +190,7 @@ aead_init :: proc(kc: ^Key_Ctx, cipher: ossl.Aead_Cipher, key: []u8, dir: ossl.A
 // Frees the AEAD context (this also wipes its key schedule) and the IV.
 key_ctx_destroy :: proc "contextless" (kc: ^Key_Ctx) {
 	ossl.aead_destroy(&kc.aead)
+	ossl.aead_ctr_destroy(&kc.ctr)
 	mem.zero_explicit(&kc.iv, size_of(kc.iv))
 }
 

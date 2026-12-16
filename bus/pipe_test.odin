@@ -10,6 +10,7 @@ package bus
 // Administrators group is for deny only (an administrator who is not
 // elevated).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -207,6 +208,140 @@ pipe_not_running :: proc(t: ^testing.T) {
 	testing.expect_value(t, serr, Call_Error.Daemon_Not_Running)
 	_, berr := call(`\\host\pipe\x`, "status")
 	testing.expect_value(t, berr, Call_Error.Bad_Url)
+}
+
+// The used bytes of the last block of the temporary arena of this thread (0
+// with no block). The tests below compare this value. `total_used` can stay
+// high after a scope ends, so it says nothing here.
+@(private = "file")
+arena_top :: proc() -> uint {
+	a := &runtime.global_default_temp_allocator_data.arena
+	if a.curr_block == nil {
+		return 0
+	}
+	return a.curr_block.used
+}
+
+// pipe_open copies the pipe name to a wide string in temporary memory, and the
+// events reader opens the pipe in a loop while the daemon is down. The arena of
+// the thread must not grow. Each case runs on a new thread that has no init
+// context, so that its temporary arena starts empty.
+
+// Calls per batch.
+@(private = "file")
+OPEN_BATCH :: 200
+
+@(private = "file")
+Open_Seen :: struct {
+	name:    string,
+	refused: int, // pipe_open calls that gave Daemon_Not_Running
+	first:   uint, // arena_top after the first batch
+	before:  uint, // arena_top with the pattern in the arena, before the second batch
+	after:   uint, // arena_top after the second batch
+	pattern: bool, // the pattern is unchanged
+}
+
+@(private = "file")
+open_batch :: proc(name: string) -> (refused: int) {
+	for _ in 0 ..< OPEN_BATCH {
+		io, err := pipe_open(name, PIPE_EVENTS_RIGHTS, 0)
+		if err == .Daemon_Not_Running {
+			refused += 1
+		} else if err == .None {
+			pipe_close(&io)
+		}
+	}
+	return
+}
+
+@(test)
+pipe_open_gives_back_temporary_memory :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	control, events := pipe_names("tmp1")
+	defer delete(control)
+	defer delete(events)
+	seen := Open_Seen {
+		name = events,
+	}
+	th := thread.create_and_start_with_poly_data(&seen, proc(s: ^Open_Seen) {
+		s.refused = open_batch(s.name)
+		s.first = arena_top()
+		// A caller keeps what it allocated before: pipe_open gives back only its own.
+		mine := make([]u8, 64, context.temp_allocator)
+		for &b, i in mine {
+			b = u8(i * 3 + 1)
+		}
+		s.before = arena_top()
+		s.refused += open_batch(s.name)
+		s.after = arena_top()
+		s.pattern = true
+		for b, i in mine {
+			if b != u8(i * 3 + 1) {
+				s.pattern = false
+			}
+		}
+	})
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect_value(t, seen.refused, 2 * OPEN_BATCH)
+	testing.expectf(t, seen.first == 0, "the arena holds %d bytes after %d calls", seen.first, OPEN_BATCH)
+	testing.expect(t, seen.before >= 64)
+	testing.expectf(t, seen.after == seen.before, "the arena grew from %d to %d bytes in %d calls", seen.before, seen.after, OPEN_BATCH)
+	testing.expect(t, seen.pattern)
+}
+
+@(private = "file")
+Reader_Seen :: struct {
+	name:      string,
+	sub_err:   Call_Error,
+	timed_out: int, // calls of next_event that gave Timed_Out
+	first:     uint, // arena_top after the first call
+	last:      uint, // arena_top after the last call
+}
+
+@(private = "file")
+READER_CALLS :: 4
+
+@(private = "file")
+READER_WAIT :: 500 * time.Millisecond
+
+// The events reader while the daemon is down: with `wait`, subscribe returns at
+// once and every next_event tries to open the pipe again, a few times in each
+// call (every 200 ms).
+@(test)
+pipe_events_reader_down_gives_back_temporary_memory :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 60 * time.Second)
+	control, events := pipe_names("tmp2")
+	defer delete(control)
+	defer delete(events)
+	seen := Reader_Seen {
+		name = events,
+	}
+	th := thread.create_and_start_with_poly_data(&seen, proc(s: ^Reader_Seen) {
+		sub, err := subscribe(s.name, nil, true)
+		s.sub_err = err
+		if err != .None {
+			return
+		}
+		defer unsubscribe(&sub)
+		for i in 0 ..< READER_CALLS {
+			ev, e := next_event(&sub, READER_WAIT)
+			if e == .Timed_Out {
+				s.timed_out += 1
+			} else if e == .None {
+				event_destroy(&ev)
+			}
+			if i == 0 {
+				s.first = arena_top()
+			}
+			s.last = arena_top()
+		}
+	})
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect_value(t, seen.sub_err, Call_Error.None)
+	testing.expect_value(t, seen.timed_out, READER_CALLS)
+	testing.expectf(t, seen.last <= seen.first, "the arena grew from %d to %d bytes in %d calls", seen.first, seen.last, READER_CALLS)
 }
 
 @(test)

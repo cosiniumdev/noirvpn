@@ -31,6 +31,7 @@ noirvpn --check-config --config server.conf
 | 2 | The command line is wrong. |
 | 3 | A system error: no `CAP_NET_ADMIN`, no tun device, a socket that cannot listen, the bus sockets. |
 | 7 | The tun device is up but its addresses or routes could not be set. |
+| 78 | FIPS mode is required, but a start check failed, see [FIPS mode](fips.md). |
 
 | Signal | Effect |
 |---|---|
@@ -41,7 +42,7 @@ noirvpn --check-config --config server.conf
 
 `noirvpnctl reload` (the bus request `daemon.reload`) reads the main config again. It applies `bus-allow`, `verb`, `stats-interval`, the peers file and the password file. Other changed options need a restart.
 
-`user` and `group` work on Linux: the daemon opens its devices, sockets and listeners, changes to the user and keeps only `CAP_NET_ADMIN`. The user must still be able to read the peers file, the password file, the `crl-verify` file and the `client-config-dir` files.
+`user` and `group` work on Linux: the daemon opens its devices, sockets and listeners, changes to the user and keeps only `CAP_NET_ADMIN`. The user must still be able to read the peers file, the password file, the `crl-verify` file, the `blocked-serials` file and the `client-config-dir` files.
 
 ### Check a configuration
 
@@ -101,6 +102,13 @@ A server knows its clients in one of these ways:
 | A web sign-in | `auth-web` | The name that the controller gives. |
 
 With `ca`, `crl-verify`, `remote-cert-tls client`, `remote-cert-ku`, `remote-cert-eku` and `verify-x509-name` work as in OpenVPN. `capath` is not supported: put all CA certificates in one `ca` file. `ca` together with `peer-fingerprint` is an error.
+
+Two more options work with a CA:
+
+- `blocked-serials FILE` refuses client certificates by serial number. The file has one serial in hex on each line. Colons, case and leading zeros do not count, and `#` starts a comment. The daemon reads the file again when it changes. A file that is missing or has a bad line stops the start, and while the daemon runs, it makes the server refuse every client that the CA checks until the file is good again.
+- `client-cert-match FIELD TYPE VALUE` accepts only a client whose certificate has the value. FIELD is `cn`, `ou`, `o`, `san-dns`, `san-email`, `san-upn` or `san-uri`. TYPE is `exact`, or `domain` for `cn`, `san-dns`, `san-email` and `san-upn`. `domain example.com` matches `example.com`, `pc1.example.com` and `ann@example.com`, but not `badexample.com`. Give the option up to 32 times. The lines of one field are alternatives, and every field that has a line must match.
+
+With `peer-keys-mode either`, a client that its pinned key lets in skips both options. With pinned keys only, they have no effect and the start gives a warning.
 
 ### Identity by pinned keys
 
@@ -176,6 +184,8 @@ Every other key (Ed25519, ECDSA P-256, RSA) is refused when the value is not `an
 ```conf
 min-key-level mldsa65
 ```
+
+`pq-level secure` sets the level to `mldsa87` and also restricts the key exchange, the ciphers and the hash of the data keys. See [The strict level](client.md#the-strict-level-pq-level-secure).
 
 ```conf
 ca /etc/noirvpn/ca.crt
@@ -506,7 +516,7 @@ Other differences:
 - A client identity can be a pinned key. The client then needs no CA and no certificate chain.
 - With `auth-external` and no `peer-passwords`, a client that sends a certificate and a password must use the certificate name as its user name. Stock OpenVPN with `auth-user-pass-verify` accepts any name.
 - User names are compared with no regard to ASCII case. A `client-config-dir` file is found by the exact name, then by the name in lower case.
-- Revocation uses `crl-verify`, the peers file, a client file or a controller.
+- Revocation uses `crl-verify`, `blocked-serials`, the peers file, a client file or a controller.
 
 [options.md](options.md) lists every option and its status.
 

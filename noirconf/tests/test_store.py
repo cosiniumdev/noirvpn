@@ -631,3 +631,117 @@ class CertDetailsTest(fixtures.StoreCase):
         with open(bundle, "w") as f:
             f.write("not a certificate\n")
         self.assertEqual(self.store.cert_details("server")["ca"], ([], "The file has no certificate."))
+
+
+class PqSecureTest(fixtures.StoreCase):
+    def key(self, algorithm):
+        return pki.openssl(["genpkey", "-algorithm", algorithm])
+
+    def public(self, key):
+        return pki.openssl(["pkey", "-pubout"], input=key).decode()
+
+    def csr(self, key):
+        return pki.openssl(["req", "-new", "-key", "/dev/stdin", "-subj", "/CN=x"], input=key).decode()
+
+    def secure(self, name="server"):
+        self.create(name, pq_level="secure")
+        self.store.add_user(name, "alice")
+
+    def turn_on(self, name="server"):
+        p = self.store.paths(name)
+        with open(p.conf, "a") as f:
+            f.write("pq-level secure\n")
+
+    def check_profile(self, text):
+        path = os.path.join(self.tmp, "p.ovpn")
+        with open(path, "w") as f:
+            f.write(text)
+        ok, out = self.store.check_config(path)
+        self.assertTrue(ok, out)
+
+    def test_every_key_is_mldsa87(self):
+        # The key types of the form do not count.
+        self.store.create_server("server", self.form(pq_level="secure"), "vpn.example.com", "t",
+                                 key_type="ed25519", client_key_type="mldsa65")
+        self.store.add_user("server", "alice")
+        p = self.store.paths("server")
+        self.assertEqual(store.read_client_key_type(p), "mldsa87")
+        self.assertEqual(self.store.clients("server"), "noirvpn")
+        for f in ("ca.crt", "server.crt"):
+            with open(os.path.join(p.pki, f)) as fh:
+                self.assertTrue(pki.is_pq_secure_key(fh.read()), f)
+        _, text = self.store.build_profile("server", "alice", None, "generate", "")
+        self.assertIn("\npq-level secure\n", text)
+        self.assertTrue(pki.is_pq_secure_key(ovpnconf.Config.parse(text).block("cert")))
+        self.check_profile(text)
+
+    def test_default_level_keeps_the_key_types(self):
+        self.create()
+        self.store.add_user("server", "alice")
+        _, text = self.store.build_profile("server", "alice", None, "generate", "")
+        self.assertNotIn("pq-level", text)
+        self.assertFalse(pki.is_pq_secure_key(ovpnconf.Config.parse(text).block("cert")))
+
+    def test_the_config_wins_over_the_ini_file(self):
+        self.create()
+        self.assertEqual(self.store.client_key_type("server"), "mldsa65")
+        self.turn_on()
+        self.store.set_externals("server", "vpn.example.com", "t", client_key_type="ed25519")
+        self.assertEqual(self.store.client_key_type("server"), "mldsa87")
+        self.store.add_user("server", "alice")
+        _, text = self.store.build_profile("server", "alice", None, "generate", "")
+        self.check_profile(text)
+
+    def test_added_keys(self):
+        self.secure()
+        for alg in ("ED25519", "ML-DSA-44", "ML-DSA-65"):
+            k = self.key(alg)
+            with self.assertRaisesRegex(store.StoreError, "only ML-DSA-87"):
+                self.store.add_key("server", "alice", self.public(k))
+            with self.assertRaisesRegex(store.StoreError, "only ML-DSA-87"):
+                self.store.sign_csr("server", "alice", self.csr(k))
+        with self.assertRaisesRegex(store.StoreError, "ML-DSA-65"):
+            self.store.add_key("server", "alice", "mldsa65-sha256:" + "A" * 43 + "=")
+        self.assertEqual(self.store.load_accounts("server").user("alice").keys, [])
+        notes = self.store.add_key("server", "alice", "sha256:" + "A" * 43 + "=")
+        self.assertIn("does not show the key type", notes[0])
+        notes = self.store.add_key("server", "alice", self.public(self.key("ML-DSA-87")))
+        self.assertNotIn("key type", " ".join(notes))
+        cert, _ = self.store.sign_csr("server", "alice", self.csr(self.key("ML-DSA-87")))
+        _, text = self.store.build_profile("server", "alice", None, "own", own_cert=cert)
+        self.assertIn("\npq-level secure\n", text)
+
+    def test_own_key_from_before_the_change(self):
+        self.create()
+        self.store.add_user("server", "alice")
+        cert, _ = self.store.sign_csr("server", "alice", self.csr(self.key("ML-DSA-65")))
+        self.turn_on()
+        with self.assertRaisesRegex(store.StoreError, "only ML-DSA-87"):
+            self.store.build_profile("server", "alice", None, "own", own_cert=cert)
+
+    def test_init_data(self):
+        with open(os.path.join(self.etc, "a.conf"), "w") as f:
+            f.write("port 1194\npq-level secure\n")
+        self.store.init_data("a", "vpn.example.com", "t", "ed25519", "ed25519")
+        p = self.store.paths("a")
+        self.assertEqual((store.read_key_type(p), store.read_client_key_type(p)), ("mldsa87", "mldsa87"))
+        with open(os.path.join(p.pki, "ca.crt")) as f:
+            self.assertTrue(pki.is_pq_secure_key(f.read()))
+
+    def test_warning_when_it_is_turned_on(self):
+        self.create()
+        old = "port 1194\n"
+        new = old + "pq-level secure\n"
+        self.assertEqual(self.store.pq_level_warnings("server", old, new), [])
+        self.store.add_user("server", "alice")
+        self.store.build_profile("server", "alice", None, "generate", "")
+        self.assertIn("new profile", self.store.pq_level_warnings("server", old, new)[0])
+        self.assertEqual(self.store.pq_level_warnings("server", new, new), [])
+        self.assertEqual(self.store.pq_level_warnings("server", new, old), [])
+
+    def test_a_weaker_ca_fails_the_check(self):
+        self.store.create_server("server", self.form(), "vpn.example.com", "t", key_type="mldsa65")
+        text = self.store.read_config("server").render() + "pq-level secure\n"
+        ok, out = self.store.check_text("server", text)
+        self.assertFalse(ok)
+        self.assertIn("ML-DSA-87", out)

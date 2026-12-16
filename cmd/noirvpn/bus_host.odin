@@ -11,6 +11,7 @@ import "core:time"
 import "noir:bus"
 import "noir:platform/event"
 import "noir:proto/config"
+import "noir:proto/ossl"
 
 // The daemon's side of the control bus: opening sockets,
 // publishing events, taking requests from the loop, and what both daemon modes
@@ -375,6 +376,7 @@ bus_status_head :: proc(w: ^bus.Writer) {
 	// systemd sets JOURNAL_STREAM when stderr goes to the journal.
 	_, journal := os.lookup_env("JOURNAL_STREAM", context.temp_allocator)
 	bus.kv_bool(w, "log_journal", journal)
+	fips_write_bus(w)
 	bus.kv_obj(w, "bus")
 	run, seq := bus.host_position(B.h)
 	bus.kv_str(w, "run", run)
@@ -441,6 +443,7 @@ RELOAD_APPLIED_CLIENT :: [?]string{"allow-inbound", "forward", "acl-resolve-inte
 // allocated) says what is wrong. The new config must be for the same role.
 reload_prepare :: proc(plan: ^Reload_Plan) -> (err: string) {
 	parsed := config.parse_args(B.reload_args)
+	parsed.fips = ossl.fips_mode()
 	plan.cfg = config.build(parsed)
 	plan.cfg_ok = true
 	if !config.ok(&plan.cfg) {

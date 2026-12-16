@@ -13,6 +13,7 @@ package bus
 // service (any user can create such a pipe while the service is down): the call
 // fails with `Not_Service`.
 
+import "base:runtime"
 import "core:mem"
 import win "core:sys/windows"
 import "core:strings"
@@ -65,6 +66,8 @@ ms_of :: proc(d: time.Duration) -> u32 {
 // check its owner.
 @(private)
 pipe_open :: proc(name: string, rights: u32, timeout: time.Duration) -> (io: Pipe_Io, err: Call_Error) {
+	// The events reader calls this every 200 ms while the daemon is down.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	path, ok := socket_file_path(name)
 	if !ok {
 		return {}, .Bad_Url

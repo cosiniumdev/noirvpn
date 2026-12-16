@@ -145,7 +145,8 @@ pair_install :: proc(p: ^Pair, id: u8, seed: u8, format: keys.Format, now: time.
 			continue
 		}
 		role := wire.Role.Client if side == 0 else wire.Role.Server
-		m, merr := keys.derive_material(exp[:], role, .AES_256_GCM)
+		hash := keys.Epoch_Hash.Kbkdf_Sha384 if format == .Fips else .Sha256
+		m, merr := keys.derive_material(exp[:], role, .AES_256_GCM, hash)
 		assert(merr == .None)
 		dk: crypt.Data_Key
 		assert(crypt.data_key_init(&dk, format, .AES_256_GCM, id, &m, {}) == .None)

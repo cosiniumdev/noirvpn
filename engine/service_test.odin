@@ -4,7 +4,9 @@
 package engine
 
 import "core:encoding/json"
+import "core:log"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "noir:bus"
 import "noir:client"
@@ -840,7 +842,8 @@ test_service_profile_disable_dco :: proc(t: ^testing.T) {
 	plain, _ := strings.replace(GOOD_PROFILE, "disable-dco\n", "", 1, context.temp_allocator)
 	testing.expect(t, install(t, d, plain, "dco", 1000))
 	testing.expect(t, !d.cfg.disable_dco)
-	testing.expect_value(t, daemon_datapath(d), "dco")
+	// FIPS mode gives every profile the FIPS format, which runs in this process.
+	testing.expect_value(t, daemon_datapath(d), "userspace" if ossl.fips_mode() else "dco")
 
 	testing.expect(t, install(t, d, GOOD_PROFILE, "no dco", 1000))
 	testing.expect(t, d.cfg.disable_dco)
@@ -856,5 +859,105 @@ test_service_profile_disable_dco :: proc(t: ^testing.T) {
 	bus.end(&w)
 	testing.expectf(t, strings.contains(bus.writer_string(&w), `"datapath_mode":"userspace"`), "%s", bus.writer_string(&w))
 	d.dco.want = false
+	service_unload(d)
+}
+
+// ---- the FIPS data format in a service profile ----
+
+// The log lines that mention the FIPS data format, from the sink of the test.
+@(private = "file")
+fips_log: struct {
+	mu:    sync.Mutex,
+	lines: [dynamic]string,
+}
+
+@(private = "file")
+fips_log_sink :: proc(line: []u8) {
+	text := string(line)
+	if !strings.contains(text, "FIPS data format") {
+		return
+	}
+	sync.mutex_lock(&fips_log.mu)
+	append(&fips_log.lines, strings.clone(text))
+	sync.mutex_unlock(&fips_log.mu)
+}
+
+// A service whose base config asks for a DCO backend (`datapath udco`, as
+// `dco` and `auto` find one) and a profile of a FIPS server (`data-format
+// fips`). The session of the attempt cannot have an external data channel with
+// that format, so the attempt must run in this process.
+@(test)
+test_service_profile_fips_format_runs_in_process :: proc(t: ^testing.T) {
+	if ossl.fips_mode() {
+		log.warnf("skipped in FIPS mode: every profile has the FIPS data format")
+		return
+	}
+	base := "client-service\nverb 3\nworkers 0\ndatapath udco\nstats-interval 7\nwritepid /dev/null\n"
+	td, ok := test_daemon_make(t, base)
+	if !ok {
+		return
+	}
+	defer test_daemon_destroy(&td)
+	d := td.d
+	testing.expect_value(t, d.cfgw.client.datapath, config.Datapath.Udco)
+	// The backend of the service is up and takes the attempt.
+	d.dco.want = true
+	d.dco.kind = .Service
+	d.dco.link.up = true
+	defer {
+		d.dco.want = false
+		d.dco.link.up = false
+	}
+
+	log_set_sink(fips_log_sink)
+	defer log_set_sink(nil)
+
+	plain, _ := strings.replace(GOOD_PROFILE, "disable-dco\n", "", 1, context.temp_allocator)
+	testing.expect(t, install(t, d, plain, "plain", 1000))
+	testing.expect_value(t, d.cfg.data_format, config.Data_Format.Auto)
+	testing.expect_value(t, d.cfg.datapath, config.Datapath.Udco)
+	testing.expect(t, dco_for_attempt(d, .Udp, false))
+	testing.expect_value(t, daemon_datapath(d), "udco")
+	sync.mutex_lock(&fips_log.mu)
+	testing.expect_value(t, len(fips_log.lines), 0)
+	sync.mutex_unlock(&fips_log.mu)
+
+	fips, _ := strings.replace(plain, "nobind\n", "nobind\ndata-format fips\n", 1, context.temp_allocator)
+	testing.expect(t, install(t, d, fips, "fips", 1000))
+	testing.expect_value(t, d.cfg.data_format, config.Data_Format.Fips)
+	// The data path of the service config is back in the profile, and the attempt
+	// still stays here, for UDP and TCP.
+	testing.expect_value(t, d.cfg.datapath, config.Datapath.Udco)
+	testing.expect(t, !dco_for_attempt(d, .Udp, false))
+	testing.expect(t, !dco_for_attempt(d, .Tcp, false))
+	testing.expect_value(t, daemon_datapath(d), "userspace")
+	testing.expect(t, !d.dco.lost)
+
+	// The session config of the attempt: the FIPS format, and no external data
+	// channel (`session_init` refuses both together).
+	d.conn_idx = 0
+	scfg := build_session_config(d, &d.cfg.connections[0])
+	testing.expect(t, scfg.fips_format)
+	scfg.ext_data = dco_for_attempt(d, d.cfg.connections[0].proto, d.cfg.connections[0].tls)
+	testing.expect(t, !scfg.ext_data)
+
+	// One clear line for the install.
+	sync.mutex_lock(&fips_log.mu)
+	testing.expect_value(t, len(fips_log.lines), 1)
+	if len(fips_log.lines) == 1 {
+		line := fips_log.lines[0]
+		testing.expect(t, strings.contains(line, "will run in this process"), line)
+		testing.expect(t, strings.contains(line, "kernel module and the DCO service"), line)
+	}
+	for l in fips_log.lines {
+		delete(l)
+	}
+	delete(fips_log.lines)
+	fips_log.lines = nil
+	sync.mutex_unlock(&fips_log.mu)
+
+	// A profile without the format gets the backend again.
+	testing.expect(t, install(t, d, plain, "plain again", 1000))
+	testing.expect(t, dco_for_attempt(d, .Udp, false))
 	service_unload(d)
 }

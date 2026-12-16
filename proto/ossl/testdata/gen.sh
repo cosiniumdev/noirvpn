@@ -12,6 +12,8 @@ DAYS=36500
 # Argument (the keys of the other files stay as they are):
 #   ./gen.sh crl       only the CRL files below
 #   ./gen.sh leaf      only the leaf rule files
+#   ./gen.sh match     only the client-cert-match files
+#   ./gen.sh block     only the block list (blocked-serials) files
 #   ./gen.sh keypass   only the encrypted keys
 #   ./gen.sh plain     only the traditional PEM forms
 # With no argument everything is made.
@@ -209,6 +211,78 @@ extendedKeyUsage=serverAuth'
 	leaf nul "/CN=Nul-AAAA" 'keyUsage=digitalSignature'
 }
 
+# The PKI of the client-cert-match tests: one CA and client certificates with
+# different subjects and alternative names. The CA key is thrown away.
+#
+#   match_ca.crt.pem      the trust anchor
+#   match_ann.*           subject C=KG, O=Acme, OU=Sales, OU=Support, CN=ann;
+#                         SAN: DNS pc1.example.com, DNS vpn.example.org, email ann@example.com,
+#                         URI urn:vpn:staff, UPN ann@corp.example.com
+#   match_bad.*           CN=badexample.com; SAN: DNS badexample.com, DNS example.com.evil.org,
+#                         email ann@badexample.com, URI urn:vpn:staff2, UPN ann@badexample.com
+#   match_two.*           subject O=First, O=Second, OU=Sales, OU=Support, CN=first-cn, CN=last-cn; no SAN
+#   match_nosan.*         CN=plain; no SAN
+#   match_odd.*           CN=odd; SAN: an otherName with the UPN OID and an IA5String, an
+#                         otherName with another OID and a UTF8String
+#   match_patch.*         CN=AAAA; SAN: DNS AAAA.example.com, DNS second.other.org, email AAAA@example.com,
+#                         UPN AAAA@corp.example.com, URI urn:AAAA: a test patches the four A bytes
+#                         (the signature then fails; only the parsing is used)
+match_files() {
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	openssl req -x509 -noenc -days "$DAYS" -subj "/CN=noir-test-match-ca" -newkey ed25519 \
+		-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+		-keyout "$work/ca.key" -out match_ca.crt.pem
+	# leaf <name> <subject> <extensions>
+	leaf() {
+		openssl req -new -noenc -utf8 -subj "$2" -newkey ed25519 -keyout "match_$1.key.pem" -out "$work/req.csr"
+		printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\n%s\n' "$3" >"$work/ext"
+		openssl x509 -req -in "$work/req.csr" -CA match_ca.crt.pem -CAkey "$work/ca.key" \
+			-CAcreateserial -CAserial "$work/serial" -days "$DAYS" -extfile "$work/ext" -out "match_$1.crt.pem"
+	}
+	leaf ann "/C=KG/O=Acme/OU=Sales/OU=Support/CN=ann" 'subjectAltName=DNS:pc1.example.com,DNS:vpn.example.org,email:ann@example.com,URI:urn:vpn:staff,otherName:1.3.6.1.4.1.311.20.2.3;UTF8:ann@corp.example.com'
+	leaf bad "/CN=badexample.com" 'subjectAltName=DNS:badexample.com,DNS:example.com.evil.org,email:ann@badexample.com,URI:urn:vpn:staff2,otherName:1.3.6.1.4.1.311.20.2.3;UTF8:ann@badexample.com'
+	leaf two "/O=First/O=Second/OU=Sales/OU=Support/CN=first-cn/CN=last-cn" 'subjectKeyIdentifier=hash'
+	leaf nosan "/CN=plain" 'subjectKeyIdentifier=hash'
+	leaf odd "/CN=odd" 'subjectAltName=otherName:1.3.6.1.4.1.311.20.2.3;IA5STRING:ann@example.com,otherName:1.2.3.4;UTF8:ann@example.com'
+	leaf patch "/CN=AAAA" 'subjectAltName=DNS:AAAA.example.com,DNS:second.other.org,email:AAAA@example.com,URI:urn:AAAA,otherName:1.3.6.1.4.1.311.20.2.3;UTF8:AAAA@corp.example.com'
+}
+
+# The PKI of the block list tests (blocked-serials): a root CA and leaf
+# certificates with chosen serial numbers. The CA key is thrown away.
+#
+#   blk_root.crt.pem      the trust anchor, serial 0x0A1B
+#   blk_client.*          leaf, serial 0x0A1B (the serial of its root), CN=blk-client
+#   blk_two.*             leaf, serial 0x0A1C, CN=blk-two
+#   blk_hi.*              leaf, serial 0xC0FFEE12 (the DER number has a leading zero byte), CN=blk-hi
+#   blk_sub.crt.pem       an intermediate CA, serial 0x0B01
+#   blk_deep.*            leaf of blk_sub, serial 0x0B02, CN=blk-deep
+block_files() {
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	openssl req -x509 -noenc -days "$DAYS" -subj "/CN=noir-test-blk-root" -newkey ed25519 -set_serial 0x0A1B \
+		-addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+		-keyout "$work/root.key" -out blk_root.crt.pem
+	# leaf <name> <serial> <ca cert> <ca key> <ext> <out cert> <out key>
+	issue() {
+		openssl req -new -noenc -subj "/CN=$1" -newkey ed25519 -keyout "$7" -out "$work/req.csr"
+		printf '%s\n' "$5" >"$work/ext"
+		openssl x509 -req -in "$work/req.csr" -CA "$3" -CAkey "$4" -set_serial "$2" -days "$DAYS" \
+			-extfile "$work/ext" -out "$6"
+	}
+	leaf() {
+		issue "blk-$1" "$2" blk_root.crt.pem "$work/root.key" 'basicConstraints=CA:FALSE
+keyUsage=digitalSignature' "blk_$1.crt.pem" "blk_$1.key.pem"
+	}
+	leaf client 0x0A1B
+	leaf two 0x0A1C
+	leaf hi 0xC0FFEE12
+	issue noir-test-blk-sub 0x0B01 blk_root.crt.pem "$work/root.key" 'basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign' blk_sub.crt.pem "$work/sub.key"
+	issue blk-deep 0x0B02 blk_sub.crt.pem "$work/sub.key" 'basicConstraints=CA:FALSE
+keyUsage=digitalSignature' blk_deep.crt.pem blk_deep.key.pem
+}
+
 # Encrypted copies of the server keys of the self-signed pairs, for the
 # passphrase tests (`askpass`). The passphrase is "noir-test-pass".
 #
@@ -240,15 +314,19 @@ all)
 	base_files
 	crl_files
 	leaf_files
+	match_files
+	block_files
 	keypass_files
 	plain_files
 	;;
 plain) plain_files ;;
 crl) crl_files ;;
 leaf) leaf_files ;;
+match) match_files ;;
+block) block_files ;;
 keypass) keypass_files ;;
 *)
-	echo "usage: gen.sh [crl|leaf|keypass]" >&2
+	echo "usage: gen.sh [crl|leaf|match|block|keypass|plain]" >&2
 	exit 2
 	;;
 esac

@@ -39,6 +39,8 @@ test_srv_mss_text :: proc(t: ^testing.T) {
 	)
 	// Link: no outer header, so one value.
 	testing.expect_value(t, srv_mss_text({.Link, 1400}, 1400, false, true), "1336 (IPv6 1316) (4 less with aead-epoch)")
+	// The FIPS format: 30 bytes for every client, so no note.
+	testing.expect_value(t, srv_mss_text({.Link, 1400}, 1400, false, true, true), "1330 (IPv6 1310)")
 }
 
 @(test)

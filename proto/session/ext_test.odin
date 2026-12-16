@@ -7,6 +7,7 @@ import "core:testing"
 import "core:time"
 import "noir:proto/keys"
 import "noir:proto/ossl"
+import "noir:proto/push"
 
 // A data channel that belongs to a service (`Config.ext_data`, see dataplane.odin
 // `session_set_external`). The owner here only records what the session sends it.
@@ -495,16 +496,16 @@ test_ext_tcp_config :: proc(t: ^testing.T) {
 @(test)
 server_shared_set_ext_data_toggles_epoch :: proc(t: ^testing.T) {
 	sh := Server_Shared {
-		flags      = {.Cc_Exit, .Aead_Epoch},
-		epoch_flag = true,
+		flags       = {.Cc_Exit, .Aead_Epoch, .Aead_Epoch_Sha384},
+		epoch_flags = push.EPOCH_FLAGS,
 	}
 	server_shared_set_ext_data(&sh, true)
 	testing.expect(t, sh.cfg.ext_data)
-	testing.expect(t, .Aead_Epoch not_in sh.flags)
+	testing.expect(t, push.EPOCH_FLAGS & sh.flags == {})
 	testing.expect(t, .Cc_Exit in sh.flags)
 	server_shared_set_ext_data(&sh, false)
 	testing.expect(t, !sh.cfg.ext_data)
-	testing.expect(t, .Aead_Epoch in sh.flags)
+	testing.expect(t, push.EPOCH_FLAGS <= sh.flags)
 	// A policy without the epoch format keeps it off.
 	sh2 := Server_Shared {
 		flags = {.Cc_Exit},

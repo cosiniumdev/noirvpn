@@ -110,7 +110,7 @@ epoch_chain_vectors :: proc(t: ^testing.T) {
 	testing.expect_value(t, epoch_send_init(&k16, e1[:], 16), Error.None)
 	for v in CHAIN {
 		testing.expect_value(t, k32.epoch, v.epoch)
-		expect_bytes(t, k32.e[:], unhex(v.e), "E")
+		expect_bytes(t, k32.e[:EPOCH_KEY_LEN], unhex(v.e), "E")
 		expect_bytes(t, k32.key[:], unhex(v.k32), "K 32")
 		expect_bytes(t, k32.iv[:], unhex(v.iv), "IV")
 		testing.expect_value(t, k16.epoch, v.epoch)
@@ -319,7 +319,7 @@ epoch_recv_promote_skips :: proc(t: ^testing.T) {
 	// The chain keys of used epochs are wiped; only the newest keeps its E.
 	for i in 0 ..< EPOCH_SLOTS {
 		sl := &r.slots[i]
-		zero_e: [EPOCH_KEY_LEN]u8
+		zero_e: [EPOCH_KEY_MAX]u8
 		if sl.epoch == 8 {
 			testing.expect(t, sl.e != zero_e, "newest key lost its chain key")
 		} else {
@@ -368,4 +368,83 @@ epoch_recv_near_the_top :: proc(t: ^testing.T) {
 		_, cls := epoch_recv_lookup(&r, u16(e))
 		testing.expectf(t, cls == .Drop, "epoch %d: %v", e, cls)
 	}
+}
+
+// The SHA-384 chain for E1 = 00..2f, generated with Python hmac + hashlib, an
+// independent implementation of the same formulas.
+@(private = "file")
+CHAIN_SHA384 := [?]Chain_Vector {
+	{
+		1,
+		"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+		"8403dec1c4790565f5d5d0d84b6a039f",
+		"baec8deec532edc7bbd28863b6ece51f6a6d53f9a93c022120517518bba48e1f",
+		"228e0fffbf279f9bb9b35409",
+	},
+	{
+		2,
+		"55d3e4b4561a037f057269927789fbe0ee60496c3ba7246350a3daffb1627c0432ee5f8c6cc47a2c8c285f580cec9e39",
+		"423a93c99cac26258dc2de1498ff283e",
+		"d4cba0693a6a04693794fa3e00ca43cc7c0c9e03c38b32cfeb6a989f0b1ad66b",
+		"eb02a58bf3916460566b10fe",
+	},
+	{
+		3,
+		"66c997d1b5dcb832578a225ab3aa7835b40c297b0d9c81f6ead2c81dd8977959e071dbade055e7d1ac78b5eb072bb198",
+		"55290b76ca448e02baaff69dd08f512b",
+		"4fce83dcb171eb072543f9befd23f1de88082140c3934db838a03f7670be607d",
+		"a538aa4692acb5cbb8210491",
+	},
+}
+
+@(test)
+epoch_chain_sha384_vectors :: proc(t: ^testing.T) {
+	e1: [EPOCH_KEY_LEN_SHA384]u8
+	for &b, i in e1 {
+		b = u8(i)
+	}
+	for key_len in ([]int{16, 32}) {
+		k: Epoch_Key
+		testing.expect_value(t, epoch_send_init(&k, e1[:], key_len), Error.None)
+		for v in CHAIN_SHA384 {
+			if v.epoch > 1 {
+				testing.expect_value(t, epoch_send_advance(&k, v.epoch), Error.None)
+			}
+			expect_bytes(t, k.e[:k.e_len], unhex(v.e), "E")
+			expect_bytes(t, k.key[:key_len], unhex(v.k16 if key_len == 16 else v.k32), "K")
+			expect_bytes(t, k.iv[:], unhex(v.iv), "IV")
+		}
+	}
+	// The receive window runs the same chain.
+	r: Epoch_Recv
+	_, err := epoch_recv_init(&r, e1[:], 32)
+	testing.expect_value(t, err, Error.None)
+	for v in CHAIN_SHA384 {
+		slot, class := epoch_recv_lookup(&r, v.epoch)
+		testing.expect(t, class != .Drop)
+		expect_bytes(t, r.slots[slot].key[:], unhex(v.k32), "receive K")
+	}
+	// No other length selects a hash.
+	k: Epoch_Key
+	for n in ([]int{0, 31, 33, 47}) {
+		testing.expect_value(t, epoch_key_set(&k, 1, e1[:n], 32), Error.Bad_Argument)
+	}
+}
+
+@(test)
+derive_material_sha384_root :: proc(t: ^testing.T) {
+	export: [EXPORT_LEN]u8
+	for &b, i in export {
+		b = u8(i + 1)
+	}
+	c, cerr := derive_material(export[:], .Client, .AES_256_GCM, .Sha384)
+	s, serr := derive_material(export[:], .Server, .AES_256_GCM, .Sha384)
+	testing.expect(t, cerr == .None && serr == .None)
+	expect_bytes(t, epoch_root(&c.send), export[:48], "client to server")
+	expect_bytes(t, epoch_root(&c.recv), export[128:][:48], "server to client")
+	testing.expect(t, c.send == s.recv && c.recv == s.send)
+	// The SHA-256 chain leaves the rest of the field empty.
+	d, _ := derive_material(export[:], .Client, .AES_256_GCM)
+	expect_bytes(t, epoch_root(&d.send), export[:32], "SHA-256 root")
+	testing.expect(t, all_zero(d.send.e1[32:]))
 }

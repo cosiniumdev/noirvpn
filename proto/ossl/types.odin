@@ -25,6 +25,7 @@ X509 :: distinct rawptr
 X509_STORE :: distinct rawptr
 X509_STORE_CTX :: distinct rawptr
 X509_CRL :: distinct rawptr
+GENERAL_NAME :: distinct rawptr // one entry of a STACK_OF(GENERAL_NAME), borrowed from that stack
 STACK :: distinct rawptr // a STACK_OF(...), only read through `chain_len` and `chain_get`
 X509_NAME :: distinct rawptr
 X509_NAME_ENTRY :: distinct rawptr

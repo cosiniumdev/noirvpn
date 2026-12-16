@@ -7,6 +7,7 @@
 | [The tls transport](tls-transport.md) | The tunnel inside TLS: options, strict check, HTTP proxies, WebSocket, ClientHello profile, nginx recipes. |
 | [Management interface](management.md) | Events, requests, roles, external authentication, `noirvpnctl`, `noirvpn-hook`. |
 | [Userspace DCO interface](dco-interface.md) | The socket protocol for implementers of a DCO service. |
+| [FIPS mode](fips.md) | The validated OpenSSL FIPS provider: requirements, what changes, peers, status. |
 | [Option reference](options.md) | Every option and what noirvpn does with it. |
 
 Start with the client or server page. Use the option reference to check an

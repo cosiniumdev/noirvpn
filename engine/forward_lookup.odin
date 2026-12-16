@@ -122,6 +122,8 @@ fwd_lookup_main :: proc(data: rawptr) {
 				res.n += 1
 			}
 			delete(addrs)
+			// The lookup uses the temporary allocator of this thread, and only this thread can free it.
+			free_all(context.temp_allocator)
 			res.done = true
 			sync.mutex_lock(&lk.mu)
 			lk.res[job] = res

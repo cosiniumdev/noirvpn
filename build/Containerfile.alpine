@@ -79,7 +79,9 @@ RUN apk add --no-cache \
         curl
 
 # ---------------------------------------------------------------------------
-# nng, static, no TLS (we do not use nng's own TLS), no tools or tests.
+# nng, static, no tools or tests. The bus is local only: the ipc and inproc
+# transports and the pub0, sub0, req0 and rep0 protocols; no TLS engine, no
+# HTTP, no TCP, TLS, WebSocket, socket-fd or ZeroTier transport.
 # ---------------------------------------------------------------------------
 FROM builder-base AS nng
 ARG NNG_VERSION
@@ -96,6 +98,15 @@ RUN set -eux; \
         -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
         -DBUILD_SHARED_LIBS=OFF \
         -DNNG_ENABLE_TLS=OFF \
+        -DNNG_ENABLE_HTTP=OFF \
+        -DNNG_ENABLE_COMPAT=OFF \
+        -DNNG_TRANSPORT_IPC=ON -DNNG_TRANSPORT_INPROC=ON -DNNG_TRANSPORT_TCP=OFF \
+        -DNNG_TRANSPORT_TLS=OFF -DNNG_TRANSPORT_WS=OFF -DNNG_TRANSPORT_WSS=OFF \
+        -DNNG_TRANSPORT_FDC=OFF -DNNG_TRANSPORT_ZEROTIER=OFF \
+        -DNNG_PROTO_PUB0=ON -DNNG_PROTO_SUB0=ON -DNNG_PROTO_REQ0=ON -DNNG_PROTO_REP0=ON \
+        -DNNG_PROTO_BUS0=OFF -DNNG_PROTO_PAIR0=OFF -DNNG_PROTO_PAIR1=OFF \
+        -DNNG_PROTO_PUSH0=OFF -DNNG_PROTO_PULL0=OFF \
+        -DNNG_PROTO_RESPONDENT0=OFF -DNNG_PROTO_SURVEYOR0=OFF \
         -DNNG_ENABLE_DOC=OFF \
         -DNNG_TESTS=OFF \
         -DNNG_TOOLS=OFF; \

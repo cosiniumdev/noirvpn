@@ -4,14 +4,26 @@
 package ossl
 
 // Rules for the peer's own certificate (the leaf, depth 0): key usage, extended
-// key usage and name. They are upstream's `remote-cert-tls`, `remote-cert-ku`,
-// `remote-cert-eku` and `verify-x509-name`.
+// key usage, name, and the `client-cert-match` fields (match.odin). The first
+// three are upstream's `remote-cert-tls`, `remote-cert-ku`, `remote-cert-eku`
+// and `verify-x509-name`.
 //
 // The check is in the context's verify path (see `rules_cert_verify`). It runs
 // after the chain check (`.Chain`, with or without CRLs) or pin check (`.Pinned`)
 // accepted the certificate, and before the handshake can succeed, so no mode
 // accepts a peer that fails a rule. `.None` does not look at the certificate:
 // no rules there.
+//
+// How the certificate got in decides which rules run:
+//
+//	chain check (`.Chain`, or the chain part of `.Pin_Or_Chain`)
+//	                 block list, key usage, extended key usage, name, match
+//	pin check (`.Pinned`, or a pinned key of `.Pin_Or_Chain`)
+//	                 key usage, extended key usage, name
+//
+// The pin is the permission, so the block list and the match rules judge only a
+// certificate that a chain check accepted. `peer-keys-mode both` is `.Chain` in
+// this package (the caller checks the pin afterwards), so it runs all of them.
 //
 // Fail closed: these refuse the certificate: an unreadable certificate field, a
 // name that does not fit the fixed buffers, a failed allocation inside the C
@@ -66,11 +78,14 @@ Leaf_Rules :: struct {
 	// The name rule. `name` is at most `LEAF_NAME_MAX` bytes.
 	name_kind:   Leaf_Name_Kind,
 	name:        string,
+	// The `client-cert-match` rules (see match.odin), at most `MATCH_RULES_MAX`.
+	// They judge only a certificate that a chain check accepted.
+	match:       []Match_Rule,
 }
 
 // True if the rules ask for any check.
 leaf_rules_active :: proc(r: Leaf_Rules) -> bool {
-	return r.ku_required || r.ku_count > 0 || r.eku != "" || r.name_kind != .None
+	return r.ku_required || r.ku_count > 0 || r.eku != "" || r.name_kind != .None || len(r.match) > 0
 }
 
 // True if `text` is a dotted OID or a name that the library knows, so that
@@ -98,6 +113,13 @@ Rule_Fail :: enum u8 {
 	Name_Mismatch,
 	Name_Unreadable,
 	Name_Too_Long,
+	// `client-cert-match`: no value of the field passes, or the certificate has
+	// no value of the field that can be read.
+	Match_Mismatch,
+	Match_Missing,
+	// The serial number of the certificate cannot be compared with the block
+	// list (it is negative or longer than 20 bytes).
+	Block_Serial,
 }
 
 @(private)
@@ -111,6 +133,7 @@ Leaf_Verdict :: struct {
 	ku:       u8, // the key usage of the certificate (Ku_Mismatch)
 	role:     Eku_Role, // Eku_Mismatch
 	name:     Leaf_Name_Kind, // Name_Mismatch
+	field:    Match_Field, // Match_Mismatch, Match_Missing
 	text:     [RULE_TEXT_MAX]u8,
 	text_len: int,
 }
@@ -127,6 +150,9 @@ Leaf_Hook :: struct {
 	name_kind:   Leaf_Name_Kind,
 	name:        [LEAF_NAME_MAX]u8,
 	name_len:    int,
+	match_count:  int,
+	match_fields: bit_set[Match_Field;u8], // the fields that have a rule
+	match:        [MATCH_RULES_MAX]Match_Hook_Rule,
 }
 
 // What a context with rules holds: the rules and the check that comes first
@@ -134,8 +160,9 @@ Leaf_Hook :: struct {
 @(private)
 Rules_Hook :: struct {
 	using leaf: Leaf_Hook,
-	pin:        ^Pin_Hook, // `.Pinned`
+	pin:        ^Pin_Hook, // `.Pinned` and `.Pin_Or_Chain`
 	crl:        ^Crl_Hook, // `.Chain` with CRLs
+	block:      ^Block_Hook, // `.Chain` with a block list
 }
 
 // Turns an OID or a name into the dotted OID.
@@ -205,15 +232,16 @@ leaf_hook_fill :: proc(h: ^Leaf_Hook, r: Leaf_Rules) -> Error {
 		h.name_len = len(r.name)
 		copy(h.name[:], r.name)
 	}
-	return .None
+	return match_hook_fill(h, r.match)
 }
 
 // Judges one certificate. Order as upstream: key usage, extended key usage,
-// name. The first rule that fails is in `v`.
+// name. Then the match rules, but only if `chain_checked` (a chain check let the
+// certificate in). The first rule that fails is in `v`.
 @(private)
-leaf_check :: proc "contextless" (x: X509, h: ^Leaf_Hook, v: ^Leaf_Verdict) -> bool {
+leaf_check :: proc "contextless" (x: X509, h: ^Leaf_Hook, v: ^Leaf_Verdict, chain_checked := true) -> bool {
 	v^ = {}
-	return check_ku(x, h, v) && check_eku(x, h, v) && check_name(x, h, v)
+	return check_ku(x, h, v) && check_eku(x, h, v) && check_name(x, h, v) && (!chain_checked || check_match(x, h, v))
 }
 
 @(private)
@@ -384,14 +412,7 @@ common_name_text :: proc "contextless" (x: X509, out: []u8) -> (n: int, fail: Ru
 	if name == nil {
 		return 0, .Name_Unreadable
 	}
-	last: cint = -1
-	for {
-		i := X509_NAME_get_index_by_NID(name, NID_COMMON_NAME, last)
-		if i < 0 {
-			break
-		}
-		last = i
-	}
+	last := last_name_index(name, NID_COMMON_NAME)
 	if last < 0 {
 		return 0, .Name_Unreadable
 	}
@@ -427,31 +448,39 @@ common_name_text :: proc "contextless" (x: X509, out: []u8) -> (n: int, fail: Ru
 }
 
 // The verify of a context with rules: the check that the context would have
-// without them, then the rules on the leaf.
+// without them, then the rules on the leaf. The check that comes first decides
+// how the certificate got in (see the top of this file).
+//
+//	rules_cert_verify
+//	  .Pin_Or_Chain  pin lookup --- pinned ---> rules without block list and match
+//	                       |
+//	                       +--- other key ---> chain, CRL, block list ---> all rules
+//	  .Pinned        pin check ---------------> rules without block list and match
+//	  .Chain         chain, CRL, block list --> all rules
 @(private)
 rules_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
 	h := (^Rules_Hook)(arg)
+	chain_checked := true
 	switch {
 	case h.pin != nil && h.pin.lookup != nil:
-		if either_cert_verify(store_ctx, h.pin) != 1 {
+		res, by_pin := either_verify(store_ctx, h.pin, h.block)
+		if res != 1 {
 			return 0
 		}
+		chain_checked = !by_pin
 	case h.pin != nil:
 		if check_pin(store_ctx, h.pin) != 1 {
 			return 0
 		}
-	case h.crl != nil:
-		if crl_cert_verify(store_ctx, h.crl) != 1 {
-			return 0
-		}
+		chain_checked = false
 	case:
-		if X509_verify_cert(store_ctx) <= 0 {
+		if chain_verify(store_ctx, h.crl, h.block) != 1 {
 			return 0
 		}
 	}
 	x := X509_STORE_CTX_get0_cert(store_ctx) // borrowed
 	v: Leaf_Verdict
-	if x != nil && leaf_check(x, &h.leaf, &v) {
+	if x != nil && leaf_check(x, &h.leaf, &v, chain_checked) {
 		return 1
 	}
 	if x == nil {
@@ -464,6 +493,7 @@ rules_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
 		ku       = v.ku,
 		role     = v.role,
 		name     = v.name,
+		field    = v.field,
 		text     = v.text,
 		text_len = v.text_len,
 	}
@@ -515,6 +545,18 @@ rule_text :: proc(s: ^Tls_Session, note: ^Verify_Note) {
 		err_put(s, "the name of the certificate cannot be read (verify-x509-name)")
 	case .Name_Too_Long:
 		err_put(s, "the name of the certificate is too long (verify-x509-name)")
+	case .Match_Mismatch:
+		err_put(s, "the ")
+		err_put(s, match_field_name(note.field))
+		err_put(s, " '")
+		err_put(s, text)
+		err_put(s, "' does not match client-cert-match")
+	case .Match_Missing:
+		err_put(s, "the certificate has no ")
+		err_put(s, match_field_name(note.field))
+		err_put(s, " value that client-cert-match can read")
+	case .Block_Serial:
+		err_put(s, "the serial number of the certificate cannot be compared with blocked-serials")
 	}
 }
 

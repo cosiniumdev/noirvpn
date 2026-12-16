@@ -28,17 +28,36 @@ aead_of :: proc "contextless" (c: push.Cipher) -> ossl.Aead_Cipher {
 // The data packet format that the protocol flags select.
 @(private)
 format_of_flags :: proc "contextless" (f: push.Protocol_Flags) -> keys.Format {
-	return .Epoch if .Aead_Epoch in f else .Baseline
+	switch {
+	case .Aead_Epoch_Fips in f:
+		return .Fips
+	case push.EPOCH_FLAGS & f != {}:
+		return .Epoch
+	}
+	return .Baseline
+}
+
+// The epoch key chain that the protocol flags select.
+@(private)
+epoch_hash_of_flags :: proc "contextless" (f: push.Protocol_Flags) -> keys.Epoch_Hash {
+	switch {
+	case .Aead_Epoch_Fips in f:
+		return .Kbkdf_Sha384
+	case .Aead_Epoch_Sha384 in f:
+		return .Sha384
+	}
+	return .Sha256
 }
 
 // Bytes in front of the payload in a sealed packet, and behind it.
 @(private)
 format_room :: proc "contextless" (f: keys.Format) -> (head, tail: int) {
-	if f == .Epoch {
-		return crypt.EPOCH_HEADROOM, crypt.EPOCH_TAILROOM
-	}
-	return crypt.BASELINE_HEADROOM, 0
+	return crypt.packet_room(f)
 }
+
+// The session text when the FIPS provider did not approve a data channel
+// operation (`crypt.Error.Not_Approved`).
+FIPS_NOT_APPROVED_TEXT :: "FIPS mode: the FIPS provider did not mark the data channel cipher or key derivation as approved (fips-indicator is not 1)"
 
 // Exports the keying material of the control key state and derives the data key
 // (and, for key 0, the dynamic tls-crypt wrap) from it.
@@ -69,7 +88,7 @@ install_keys :: proc(s: ^Session, now: Time) -> bool {
 		return false
 	}
 	cipher := aead_of(s.cipher)
-	m, merr := keys.derive_material(export[:], role, cipher)
+	m, merr := keys.derive_material(export[:], role, cipher, epoch_hash_of_flags(s.flags))
 	keys.export_wipe(export[:])
 	if merr != .None {
 		fail(s, .Key_Export, "the key material is not valid")
@@ -96,12 +115,16 @@ install_keys :: proc(s: ^Session, now: Time) -> bool {
 	defer wipe_key(&dk)
 	ext := s.cfg.ext_data
 	if ext {
+		if s.format == .Fips {
+			fail(s, .Internal, "the FIPS data format needs the user-space data path")
+			return false
+		}
 		if s.format != .Baseline && !s.cfg.ext_epoch {
 			fail(s, .Internal, "the epoch data format needs a data channel with epoch keys")
 			return false
 		}
-	} else if crypt.data_key_init(&dk, s.format, cipher, ks.id, &m, opts) != .None {
-		fail(s, .Internal, "data key")
+	} else if derr := crypt.data_key_init(&dk, s.format, cipher, ks.id, &m, opts); derr != .None {
+		fail(s, .Internal, FIPS_NOT_APPROVED_TEXT if derr == .Not_Approved else "data key")
 		return false
 	}
 	if _, serr := keys.slots_install(&s.slots, ks.id, now); serr != .None {
@@ -151,6 +174,9 @@ seal_done :: proc(s: ^Session, r: Dp_Seal, now: Time) -> bool {
 		begin_rekey(s, keys.key_id_next(s.ks.id), false, now)
 	}
 	if r.err != .None {
+		if r.not_approved && s.state != .Failed {
+			fail(s, .Internal, FIPS_NOT_APPROVED_TEXT)
+		}
 		return false
 	}
 	s.last_tx = now
@@ -312,6 +338,11 @@ session_rx_finish :: proc(s: ^Session, pkt: []u8, r: Dp_Open, now: Time, from: [
 	case .Payload:
 		rx_drop(s, &s.counters.drop_data_payload, open_drop_text(r.code))
 		return nil
+	case .Not_Approved:
+		if s.state != .Failed {
+			fail(s, .Internal, FIPS_NOT_APPROVED_TEXT)
+		}
+		return nil
 	case .Tunnel, .Ping, .Exit, .Other:
 	}
 	s.counters.data_rx += 1
@@ -339,7 +370,7 @@ session_rx_finish :: proc(s: ^Session, pkt: []u8, r: Dp_Open, now: Time, from: [
 			emit(s, Event{kind = .Remote_Exit})
 			fail(s, .Server_Signal, "the server sent an exit notice")
 		}
-	case .Other, .Short, .Bad_Header, .No_Key, .Peer_Id, .Replay, .Tag, .Epoch, .Payload:
+	case .Other, .Short, .Bad_Header, .No_Key, .Peer_Id, .Replay, .Tag, .Epoch, .Payload, .Not_Approved:
 		s.counters.drop_data_payload += 1
 	}
 	return nil

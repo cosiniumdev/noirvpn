@@ -8,6 +8,9 @@
 # different API (bus/nng/README.md lists the changes), so the 1.x source is built
 # here as a static library: the programs need no nng at run time. bus/nng links
 # out/macos/nng/lib/libnng.a by its path, so a Homebrew nng cannot take its place.
+# The bus is local only: the build has the ipc and inproc transports and the
+# pub0, sub0, req0 and rep0 protocols, no TLS engine, no HTTP, no TCP, TLS,
+# WebSocket, socket-fd or ZeroTier transport.
 #
 # Usage: build/macos-nng.sh [PREFIX]       (default: out/macos/nng)
 #
@@ -16,16 +19,27 @@
 #   MACOSX_DEPLOYMENT_TARGET  the oldest macOS the library runs on (default 14.0)
 #   NNG_SRC      a folder with the source, instead of the download
 # Needs cmake (brew install cmake), a C compiler, and curl for the download. Does
-# nothing if <PREFIX>/lib/libnng.a exists for the same deployment target.
+# nothing if <PREFIX>/lib/libnng.a exists for the same deployment target and
+# options.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 prefix=${1:-$root/out/macos/nng}
 version=${NNG_VERSION:-1.11}
 min=${MACOSX_DEPLOYMENT_TARGET:-14.0}
 
-# The library records its target in a stamp file; a different target builds again.
+opts="-DNNG_ENABLE_TLS=OFF -DNNG_ENABLE_HTTP=OFF -DNNG_ENABLE_COMPAT=OFF \
+	-DNNG_TRANSPORT_IPC=ON -DNNG_TRANSPORT_INPROC=ON -DNNG_TRANSPORT_TCP=OFF \
+	-DNNG_TRANSPORT_TLS=OFF -DNNG_TRANSPORT_WS=OFF -DNNG_TRANSPORT_WSS=OFF \
+	-DNNG_TRANSPORT_FDC=OFF -DNNG_TRANSPORT_ZEROTIER=OFF \
+	-DNNG_PROTO_PUB0=ON -DNNG_PROTO_SUB0=ON -DNNG_PROTO_REQ0=ON -DNNG_PROTO_REP0=ON \
+	-DNNG_PROTO_BUS0=OFF -DNNG_PROTO_PAIR0=OFF -DNNG_PROTO_PAIR1=OFF \
+	-DNNG_PROTO_PUSH0=OFF -DNNG_PROTO_PULL0=OFF \
+	-DNNG_PROTO_RESPONDENT0=OFF -DNNG_PROTO_SURVEYOR0=OFF"
+
+# The library records its target and options in a stamp file; a change builds again.
 stamp=$prefix/lib/.deployment-target
-if [ -f "$prefix/lib/libnng.a" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$min" ]; then
+want="$min $(printf '%s' "$opts" | shasum -a 256 | cut -c1-16)"
+if [ -f "$prefix/lib/libnng.a" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
 	echo "macos-nng.sh: $prefix/lib/libnng.a exists"
 	exit 0
 fi
@@ -55,9 +69,10 @@ cmake -S "$src" -B "$work/build" \
 	-DNNG_TESTS=OFF \
 	-DNNG_TOOLS=OFF \
 	-DNNG_ENABLE_NNGCAT=OFF \
+	$opts \
 	-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 	-DCMAKE_POLICY_VERSION_MINIMUM=3.5 >/dev/null
 cmake --build "$work/build" --parallel >/dev/null
 cmake --install "$work/build" >/dev/null
-echo "$min" >"$stamp"
+echo "$want" >"$stamp"
 echo "macos-nng.sh: $prefix/lib/libnng.a (macOS $min)"

@@ -287,6 +287,32 @@ key_spki_sha256 :: proc(key_pem: []u8) -> (hash: [SHA256_LEN]u8, err: Error) {
 	return sha256(der), .None
 }
 
+// True if `pem` has at least one certificate and the key of every one is of type
+// `want`. False for a block that cannot be read.
+certs_have_key_type :: proc(pem: []u8, want: Pub_Key_Type) -> bool {
+	bio := pem_bio(pem)
+	if bio == nil {
+		ERR_clear_error()
+		return false
+	}
+	defer BIO_free(bio)
+	defer ERR_clear_error()
+	count := 0
+	for {
+		x := PEM_read_bio_X509(bio, nil, no_password, nil)
+		if x == nil {
+			break
+		}
+		defer X509_free(x)
+		buf: [SPKI_MAX]u8
+		if der := spki_der(x, buf[:]); der == nil || spki_key_type(der) != want {
+			return false
+		}
+		count += 1
+	}
+	return count > 0 && count == strings.count(string(pem), "-----BEGIN CERTIFICATE-----")
+}
+
 @(private = "file")
 cert_info_of :: proc(x: X509, allocator: mem.Allocator) -> (info: Cert_Info, err: Error) {
 	// The SubjectPublicKeyInfo as the certificate has it: this works for a key

@@ -68,6 +68,17 @@ handle_tls :: proc(b: ^Build, d: ^Directive) -> bool {
 		note_first(b, d)
 	case "crl-verify":
 		handle_crl_verify(b, d)
+	case "blocked-serials":
+		if a[0] == "" {
+			berr(b, d, "the file name is empty")
+		} else if t.blocked_serials != "" {
+			berr(b, d, "is given twice (the first is at line %d); use one file", b.first["blocked-serials"].line)
+		} else {
+			t.blocked_serials = a[0]
+			note_first(b, d)
+		}
+	case "client-cert-match":
+		handle_client_cert_match(b, d)
 	case "peer-fingerprint":
 		handle_fingerprints(b, d)
 	case "remote-cert-tls":
@@ -203,6 +214,95 @@ handle_crl_verify :: proc(b: ^Build, d: ^Directive) {
 	b.common.tls.crl_verify = crl
 }
 
+// The name of a `client-cert-match` field, as written in the config.
+match_field_name :: proc(f: Match_Field) -> string {
+	switch f {
+	case .Cn:
+		return "cn"
+	case .Ou:
+		return "ou"
+	case .O:
+		return "o"
+	case .San_Dns:
+		return "san-dns"
+	case .San_Email:
+		return "san-email"
+	case .San_Upn:
+		return "san-upn"
+	case .San_Uri:
+		return "san-uri"
+	}
+	return "?"
+}
+
+// True if the field accepts the type `domain` (the others take `exact` only).
+match_field_has_domain :: proc(f: Match_Field) -> bool {
+	switch f {
+	case .Cn, .San_Dns, .San_Email, .San_Upn:
+		return true
+	case .Ou, .O, .San_Uri:
+		return false
+	}
+	return false
+}
+
+// `client-cert-match FIELD TYPE VALUE`. A VALUE for `domain` loses one leading
+// "." or "@".
+@(private)
+handle_client_cert_match :: proc(b: ^Build, d: ^Directive) {
+	a := d.args
+	m: Client_Cert_Match
+	found := false
+	for f in Match_Field {
+		if match_field_name(f) == a[0] {
+			m.field, found = f, true
+			break
+		}
+	}
+	if !found {
+		berr(b, d, "unknown field '%s'; use cn, ou, o, san-dns, san-email, san-upn or san-uri", a[0])
+		return
+	}
+	switch a[1] {
+	case "exact":
+		m.type = .Exact
+	case "domain":
+		m.type = .Domain
+		if !match_field_has_domain(m.field) {
+			berr(b, d, "the type domain does not work for %s; use exact", a[0])
+			return
+		}
+	case:
+		berr(b, d, "unknown type '%s'; use exact or domain", a[1])
+		return
+	}
+	value := a[2]
+	if len(value) > CLIENT_CERT_MATCH_VALUE_MAX {
+		berr(b, d, "the value is too long (the limit is %d bytes)", CLIENT_CERT_MATCH_VALUE_MAX)
+		return
+	}
+	if m.type == .Domain && len(value) > 0 && (value[0] == '.' || value[0] == '@') {
+		value = value[1:]
+	}
+	if value == "" {
+		berr(b, d, "the value is empty")
+		return
+	}
+	for c in transmute([]u8)value {
+		if c == 0 {
+			berr(b, d, "the value contains a NUL byte")
+			return
+		}
+	}
+	if len(b.cert_match) >= CLIENT_CERT_MATCH_MAX {
+		berr(b, d, "you can give at most %d lines", CLIENT_CERT_MATCH_MAX)
+		return
+	}
+	m.value = value
+	append(&b.cert_match, m)
+	note_first(b, d)
+}
+
 // `peer-fingerprint fp [fp...]` or an inline block with one per line.
 @(private)
 handle_fingerprints :: proc(b: ^Build, d: ^Directive) {
@@ -311,11 +411,25 @@ parse_cipher :: proc(s: string) -> (c: Cipher, ok: bool) {
 	return {}, false
 }
 
+// The name of a data cipher as the config writes it.
+cipher_name :: proc "contextless" (c: Cipher) -> string {
+	switch c {
+	case .Aes_256_Gcm:
+		return "AES-256-GCM"
+	case .Aes_128_Gcm:
+		return "AES-128-GCM"
+	case .Chacha20_Poly1305:
+		return "CHACHA20-POLY1305"
+	}
+	return "?"
+}
+
 // `data-ciphers A:B:?C`. A `?` before a name marks it optional: if it is not
 // a cipher noirvpn has, it is dropped. `DEFAULT` stands for the default list.
 @(private)
 handle_data_ciphers :: proc(b: ^Build, d: ^Directive) {
 	list := make([dynamic]Cipher, b.alloc)
+	named: bit_set[Cipher]
 	add :: proc(list: ^[dynamic]Cipher, c: Cipher) {
 		for e in list {
 			if e == c {
@@ -340,6 +454,9 @@ handle_data_ciphers :: proc(b: ^Build, d: ^Directive) {
 		}
 		if c, ok := parse_cipher(n); ok {
 			add(&list, c)
+			if !optional {
+				named += {c}
+			}
 		} else if optional {
 			bwarn(b, d, "optional cipher '%s' is not available, so it will be skipped", n)
 		} else {
@@ -359,6 +476,8 @@ handle_data_ciphers :: proc(b: ^Build, d: ^Directive) {
 		return
 	}
 	b.common.data_ciphers = list[:]
+	b.ciphers_named = named
+	b.ciphers_at = d
 }
 
 // Parses the `auth` digest used by tls-auth.

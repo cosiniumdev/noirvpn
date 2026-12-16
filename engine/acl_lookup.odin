@@ -129,6 +129,8 @@ acl_lookup_main :: proc(data: rawptr) {
 				out[i].n += 1
 			}
 			delete(addrs)
+			// The lookup uses the temporary allocator of this thread, and only this thread can free it.
+			free_all(context.temp_allocator)
 		}
 		sync.mutex_lock(&lk.mu)
 		copy(lk.res, out)

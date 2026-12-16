@@ -26,6 +26,8 @@ Exit :: enum int {
 	Network  = 7,
 	// `inactive` or `session-timeout` ended the run.
 	Limit    = 8,
+	// FIPS mode is required and a start check failed (`ossl.FIPS_EXIT`).
+	Fips     = 78,
 }
 
 // The exit code for a policy that stopped.

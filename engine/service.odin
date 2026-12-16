@@ -162,7 +162,7 @@ profile_check_destroy :: proc(c: ^Profile_Check) {
 // after the call. All problems are listed.
 profile_check_run :: proc(text: string, mobile := false) -> (c: Profile_Check) {
 	c.sha = sha256_hex(text)
-	c.prof = config.user_profile_build_for(text, mobile)
+	c.prof = config.user_profile_build_for(text, mobile, ossl.fips_mode())
 	c.built = true
 	append(&c.problems, ..c.prof.problems)
 	if !c.prof.ok {
@@ -454,6 +454,9 @@ service_install :: proc(d: ^Daemon, c: ^Profile_Check, label: string, sso: bool,
 	}
 	if cl.disable_dco && d.dco.want {
 		logf(.Notice, "the profile has disable-dco, so the data path of its connections will run in this process")
+	}
+	if dco_format_blocks(cl) && d.dco.want {
+		logf(.Notice, "the profile uses the FIPS data format, which the kernel module and the DCO service do not have, so the data path of its connections will run in this process")
 	}
 	crl_log_start(&d.set.crl)
 	d.hold = true

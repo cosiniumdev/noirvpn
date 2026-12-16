@@ -40,6 +40,15 @@ when NOIR_CRYPTO == "openssl" {
 		return true
 	}
 
+	// `Tls_Config.mldsa87_only`: the list is for our signatures and the peer's.
+	backend_mldsa87_only :: proc(sc: SSL_CTX) -> bool {
+		if SSL_CTX_set1_sigalgs_list(sc, "mldsa87") != 1 {
+			ERR_clear_error()
+			return false
+		}
+		return true
+	}
+
 	// Per session settings of the `.Chrome` profile: none on OpenSSL.
 	backend_hello_session :: proc(ssl: SSL) {
 	}

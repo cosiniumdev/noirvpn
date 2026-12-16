@@ -5,6 +5,7 @@
 package main
 
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -44,6 +45,11 @@ pass_path :: proc(name: string) -> string {
 
 @(test)
 test_server_settings_decrypt_key_and_outer_key :: proc(t: ^testing.T) {
+	if ossl.fips_mode() {
+		// proto/ossl tests the refusal (keypass_test.odin).
+		log.warnf("skipped in FIPS mode: the keys use the legacy PEM encryption (MD5)")
+		return
+	}
 	path := pass_path("shared")
 	defer os.remove(path)
 

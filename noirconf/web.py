@@ -469,7 +469,8 @@ class App:
                     'Create them here. Clients connect to the addresses below (host [port [proto]]).</p>'
                     '<form hx-post="/s/%s/init"><textarea name="externals" rows="3" class="mono" required>%s</textarea>'
                     '%s<button class="btn btn-primary">Create CA and user list</button></form></div>'
-                    % (esc(name), esc(ext), views.key_type_select(None, None)))
+                    % (esc(name), esc(ext), views.key_type_select(
+                        None, None, self.store.pq_secure(name))))
             return self.page(ctx, "Users", views.notes_html(errors, "error") + body, name, "users")
         accs = self.store.load_accounts(name)
         body = views.users_html(name, accs, self.connected_by_name(name), notes, errors)
@@ -631,7 +632,8 @@ class App:
                      "key_type": ctx.form.get("key_type"), "clients": ctx.form.get("clients"),
                      "client_key_type": ctx.form.get("client_key_type"),
                      "ok": ok, "old": old}
-        body = views.diff_html(self.store.diff(old, text, name), ok, out, pid, name)
+        body = views.diff_html(self.store.diff(old, text, name), ok, out, pid, name,
+                               self.store.pq_level_warnings(name, old, text))
         return self.page(ctx, "Preview", body, name, "config")
 
     def config_form_from(self, name, form):

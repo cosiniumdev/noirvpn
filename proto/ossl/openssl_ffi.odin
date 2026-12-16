@@ -37,10 +37,19 @@ when NOIR_CRYPTO == "openssl" {
 	EVP_CTRL_AEAD_SET_IVLEN :: 0x9
 	EVP_CTRL_AEAD_GET_TAG :: 0x10
 	EVP_CTRL_AEAD_SET_TAG :: 0x11
+	// AES-GCM with a nonce of a fixed field and a counter that the provider makes
+	// (aead_counter.odin).
+	EVP_CTRL_GCM_SET_IV_FIXED :: 0x12
+	EVP_CTRL_GCM_IV_GEN :: 0x13
+	EVP_CTRL_GCM_SET_IV_INV :: 0x18
+	OPENSSL_VERSION_STRING :: 6
 
 	// OpenSSL-only handle types and the parameter record of the OSSL_PARAM API.
 	EVP_MAC :: distinct rawptr
 	EVP_MAC_CTX :: distinct rawptr
+	EVP_KDF :: distinct rawptr
+	EVP_KDF_CTX :: distinct rawptr
+	OSSL_PROVIDER :: distinct rawptr
 
 	OSSL_PARAM :: struct {
 		key:         cstring,
@@ -49,7 +58,11 @@ when NOIR_CRYPTO == "openssl" {
 		data_size:   csize,
 		return_size: csize,
 	}
+	OSSL_PARAM_INTEGER :: 1
+	OSSL_PARAM_UNSIGNED_INTEGER :: 2
 	OSSL_PARAM_UTF8_STRING :: 4
+	OSSL_PARAM_OCTET_STRING :: 5
+	OSSL_PARAM_UTF8_PTR :: 6
 	OSSL_PARAM_UNMODIFIED :: ~csize(0) // (size_t)-1
 
 	@(default_calling_convention = "c")
@@ -89,6 +102,20 @@ when NOIR_CRYPTO == "openssl" {
 		EVP_MAC_init :: proc(ctx: EVP_MAC_CTX, key: rawptr, key_len: csize, params: [^]OSSL_PARAM) -> cint ---
 		EVP_MAC_update :: proc(ctx: EVP_MAC_CTX, data: rawptr, len: csize) -> cint ---
 		EVP_MAC_final :: proc(ctx: EVP_MAC_CTX, out: [^]u8, out_len: ^csize, out_size: csize) -> cint ---
+		// FIPS mode (fips_openssl.odin) and the FIPS data format (kdf_openssl.odin,
+		// aead_counter.odin). AWS-LC has no providers.
+		OPENSSL_init_crypto :: proc(opts: u64, settings: rawptr) -> cint ---
+		EVP_default_properties_is_fips_enabled :: proc(libctx: rawptr) -> cint ---
+		EVP_CIPHER_get0_provider :: proc(cipher: EVP_CIPHER) -> OSSL_PROVIDER ---
+		OSSL_PROVIDER_get0_name :: proc(prov: OSSL_PROVIDER) -> cstring ---
+		OSSL_PROVIDER_get_params :: proc(prov: OSSL_PROVIDER, params: [^]OSSL_PARAM) -> cint ---
+		EVP_CIPHER_CTX_get_params :: proc(ctx: EVP_CIPHER_CTX, params: [^]OSSL_PARAM) -> cint ---
+		EVP_KDF_fetch :: proc(libctx: rawptr, algorithm: cstring, properties: cstring) -> EVP_KDF ---
+		EVP_KDF_free :: proc(kdf: EVP_KDF) ---
+		EVP_KDF_CTX_new :: proc(kdf: EVP_KDF) -> EVP_KDF_CTX ---
+		EVP_KDF_CTX_free :: proc(ctx: EVP_KDF_CTX) ---
+		EVP_KDF_derive :: proc(ctx: EVP_KDF_CTX, key: [^]u8, keylen: csize, params: [^]OSSL_PARAM) -> cint ---
+		EVP_KDF_CTX_get_params :: proc(ctx: EVP_KDF_CTX, params: [^]OSSL_PARAM) -> cint ---
 
 		// --- libssl: same name as in AWS-LC, but other argument types ---
 		SSL_CTX_ctrl :: proc(ctx: SSL_CTX, cmd: cint, larg: clong, parg: rawptr) -> clong ---

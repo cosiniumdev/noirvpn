@@ -4,6 +4,7 @@
 #+build linux
 package main
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -232,4 +233,139 @@ test_server_groups_follow_pq_mode :: proc(t: ^testing.T) {
 		server_settings_destroy(&s)
 		config.destroy(&cfg)
 	}
+}
+
+// ---- blocked-serials and client-cert-match ----
+
+@(private = "file")
+has_warning :: proc(s: ^Server_Settings, prefix: string) -> bool {
+	for w in s.warnings {
+		if strings.has_prefix(w, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+has_error :: proc(s: ^Server_Settings, text: string) -> bool {
+	for e in s.errors {
+		if strings.contains(e, text) {
+			return true
+		}
+	}
+	return false
+}
+
+@(test)
+test_blocked_serials_and_match_with_a_chain_check :: proc(t: ^testing.T) {
+	path := "/tmp/noirvpn-test-blocked-settings"
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("# list\n0A1B\n0b:02\n")) == nil)
+	defer os.remove(path)
+	text := strings.concatenate({SERVER_BASE, "blocked-serials ", path, "\nclient-cert-match cn exact ann\nclient-cert-match san-dns domain example.com\n"}, context.temp_allocator)
+	cfg := config.build(config.parse_text(text, "test.conf"))
+	defer config.destroy(&cfg)
+	testing.expect(t, config.ok(&cfg))
+	s: Server_Settings
+	defer server_settings_destroy(&s)
+	_ = server_settings_load(&s, &cfg)
+	testing.expect_value(t, s.verify, ossl.Peer_Verify.Chain)
+	testing.expect(t, s.blocked.on)
+	testing.expect_value(t, len(s.blocked.keys), 2)
+	testing.expect_value(t, len(s.rules.match), 2)
+	testing.expect(t, !has_warning(&s, "blocked-serials"))
+	testing.expect(t, !has_warning(&s, "client-cert-match"))
+	testing.expect(t, !has_error(&s, "blocked-serials"))
+}
+
+@(test)
+test_blocked_serials_file_problems_are_start_errors :: proc(t: ^testing.T) {
+	// A file that is missing.
+	text := strings.concatenate({SERVER_BASE, "blocked-serials /nonexistent/blocked.txt\n"}, context.temp_allocator)
+	cfg := config.build(config.parse_text(text, "test.conf"))
+	defer config.destroy(&cfg)
+	s: Server_Settings
+	defer server_settings_destroy(&s)
+	testing.expect(t, !server_settings_load(&s, &cfg))
+	testing.expectf(t, has_error(&s, "blocked-serials: cannot read /nonexistent/blocked.txt: no such file"), "errors: %v", s.errors)
+
+	// A bad line.
+	path := "/tmp/noirvpn-test-blocked-bad"
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("0a1b\nnot-hex\n")) == nil)
+	defer os.remove(path)
+	cfg2 := config.build(config.parse_text(strings.concatenate({SERVER_BASE, "blocked-serials ", path, "\n"}, context.temp_allocator), "test.conf"))
+	defer config.destroy(&cfg2)
+	s2: Server_Settings
+	defer server_settings_destroy(&s2)
+	testing.expect(t, !server_settings_load(&s2, &cfg2))
+	testing.expectf(t, has_error(&s2, "line 2: it has a character that is not a hex digit"), "errors: %v", s2.errors)
+
+	// An empty file is a good list.
+	empty := "/tmp/noirvpn-test-blocked-empty"
+	testing.expect(t, os.write_entire_file(empty, nil) == nil)
+	defer os.remove(empty)
+	cfg3 := config.build(config.parse_text(strings.concatenate({SERVER_BASE, "blocked-serials ", empty, "\n"}, context.temp_allocator), "test.conf"))
+	defer config.destroy(&cfg3)
+	s3: Server_Settings
+	defer server_settings_destroy(&s3)
+	_ = server_settings_load(&s3, &cfg3)
+	testing.expect(t, !has_error(&s3, "blocked-serials"))
+	testing.expect(t, s3.blocked.on)
+	testing.expect_value(t, len(s3.blocked.keys), 0)
+}
+
+@(test)
+test_blocked_serials_with_peer_keys_modes :: proc(t: ^testing.T) {
+	path := "/tmp/noirvpn-test-blocked-modes"
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("0a1b\n")) == nil)
+	defer os.remove(path)
+	rows := [?]struct {
+		extra:  string,
+		verify: ossl.Peer_Verify,
+	}{{"peer-keys /nonexistent/peers\npeer-keys-mode both\n", .Chain}, {"peer-keys /nonexistent/peers\npeer-keys-mode either\n", .Pin_Or_Chain}}
+	for r in rows {
+		text := strings.concatenate({SERVER_BASE, r.extra, "blocked-serials ", path, "\nclient-cert-match cn exact ann\n"}, context.temp_allocator)
+		cfg := config.build(config.parse_text(text, "test.conf"))
+		defer config.destroy(&cfg)
+		s: Server_Settings
+		defer server_settings_destroy(&s)
+		_ = server_settings_load(&s, &cfg)
+		testing.expectf(t, s.verify == r.verify, "%q: verify %v", r.extra, s.verify)
+		// A chain check is part of both: the list is read and the rules are set.
+		testing.expect(t, s.blocked.on)
+		testing.expect_value(t, len(s.blocked.keys), 1)
+		testing.expect_value(t, len(s.rules.match), 1)
+		testing.expect(t, !has_warning(&s, "blocked-serials"))
+		testing.expect(t, !has_warning(&s, "client-cert-match"))
+	}
+}
+
+@(test)
+test_blocked_serials_without_a_chain_check_warns :: proc(t: ^testing.T) {
+	// Keys only (a peers file, no CA): no chain, so no serial to judge.
+	pinned := "mode server\nserver 10.8.0.0 255.255.255.0\ncert c.crt\nkey c.key\npeer-keys /nonexistent/peers\nblocked-serials /nonexistent/blocked.txt\nclient-cert-match cn exact ann\n"
+	cfg := config.build(config.parse_text(pinned, "test.conf"))
+	defer config.destroy(&cfg)
+	s: Server_Settings
+	defer server_settings_destroy(&s)
+	_ = server_settings_load(&s, &cfg)
+	testing.expect_value(t, s.verify, ossl.Peer_Verify.Pinned)
+	testing.expectf(t, has_warning(&s, "blocked-serials has no effect"), "warnings: %v", s.warnings)
+	testing.expectf(t, has_warning(&s, "client-cert-match has no effect"), "warnings: %v", s.warnings)
+	testing.expect(t, !s.blocked.on)
+	testing.expect(t, !has_error(&s, "blocked-serials"), "a file that is not used is not read")
+
+	// Password only: the same two options are named with the other ignored ones.
+	pw := "mode server\nserver 10.8.0.0 255.255.255.0\n<cert>\nCERT\n</cert>\n<key>\nKEY\n</key>\nverify-client-cert optional\npeer-passwords /nonexistent/users\nblocked-serials /nonexistent/blocked.txt\nclient-cert-match cn exact ann\n"
+	cfg2 := config.build(config.parse_text(pw, "test.conf"))
+	defer config.destroy(&cfg2)
+	s2: Server_Settings
+	defer server_settings_destroy(&s2)
+	_ = server_settings_load(&s2, &cfg2)
+	testing.expect(t, s2.password_only)
+	for name in ([]string{"blocked-serials", "client-cert-match"}) {
+		testing.expectf(t, has_warning(&s2, fmt.tprintf("%s has no effect", name)), "no warning for %s: %v", name, s2.warnings)
+	}
+	testing.expect(t, !s2.blocked.on)
+	testing.expect(t, !has_error(&s2, "blocked-serials"))
 }

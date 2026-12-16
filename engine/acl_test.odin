@@ -110,3 +110,31 @@ test_acl_host_lookup :: proc(t: ^testing.T) {
 	write_tun(&d, p[:])
 	testing.expect_value(t, d.stats.drop_acl, 0)
 }
+
+// The flow table key comes from the crypto library only. When it gives no
+// bytes the filter does not start, and the caller refuses to run unfiltered.
+@(test)
+test_acl_attach_needs_random_bytes :: proc(t: ^testing.T) {
+	no_bytes :: proc "contextless" (buf: []u8) -> bool {
+		return false
+	}
+	cfg: config.Client_Config
+	cfg.allow_inbound = []acl.Rule{{target = .Tunnel, port_lo = 22, port_hi = 22, protos = acl.PROTOS_PORTS}}
+	cfg.acl_max_flows = 256
+	d: Daemon
+	d.cfg = &cfg
+	testing.expect(t, !acl_attach(&d, no_bytes))
+	testing.expect(t, d.acl == nil)
+
+	// With bytes it starts.
+	testing.expect(t, acl_attach(&d))
+	testing.expect(t, d.acl != nil)
+	acl_detach(&d)
+
+	// No allow-inbound line: nothing to start, and no bytes are needed.
+	none: config.Client_Config
+	d2: Daemon
+	d2.cfg = &none
+	testing.expect(t, acl_attach(&d2, no_bytes))
+	testing.expect(t, d2.acl == nil)
+}

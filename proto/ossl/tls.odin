@@ -154,6 +154,15 @@ Tls_Config :: struct {
 	crl_pem:       []u8,
 	revoked_check: Revoked_Check,
 	revoked_user:  rawptr,
+	// The block list (blocked.odin): the context refuses a certificate whose
+	// serial number is in `blocked`, and every certificate while the list is lost
+	// (`tls_ctx_blocked_lost`). `block_list` turns it on; `blocked` is the first
+	// list (sorted, as `blocked_parse` gives it; the context copies it) and
+	// `blocked_revision` goes to `ctx.block_revision`. `.Chain` and
+	// `.Pin_Or_Chain` only. A certificate that a pin accepted is not judged.
+	block_list:       bool,
+	blocked:          []Serial_Key,
+	blocked_revision: u64,
 	// Checks on the peer's leaf certificate, after the chain or pin check
 	// (`.Chain` and `.Pinned`). See leaf.odin. A failed rule fails the
 	// handshake, and `tls_last_error` says why.
@@ -162,6 +171,9 @@ Tls_Config :: struct {
 	// names (e.g. "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384"). Empty keeps
 	// the default. TLS 1.2 suites are not touched.
 	tls13_ciphersuites: string,
+	// Sign the handshake, and accept the peer's signature, only with ML-DSA-87. Both
+	// ends then need an ML-DSA-87 certificate key. Not for use with `.Chrome`.
+	mldsa87_only: bool,
 	// Client ClientHello profile. `.Chrome` replaces the TLS 1.2 cipher list, the
 	// signature algorithms and the extensions (as far as the backend allows),
 	// and keeps the session ticket extension on. It does not change `groups` or
@@ -177,9 +189,12 @@ Tls_Ctx :: struct {
 	pin:       ^Pin_Hook, // `.Pinned` and `.Pin_Or_Chain`; the C library holds this pointer
 	crl:       ^Crl_Hook, // `.Chain` or `.Pin_Or_Chain` with a CRL list or a `revoked_check`; the C library holds this pointer
 	rules:     ^Rules_Hook, // `cfg.rules` were set; the C library holds this pointer
+	block:     ^Block_Hook, // `cfg.block_list`; `rules` points to it too
 	// Which CRL list the context has: the `revision` of the last `tls_ctx_set_crl`
 	// (0 if none). For the caller's own use.
 	revision:  u64,
+	// The same for the block list (`tls_ctx_set_blocked`).
+	block_revision: u64,
 	verify:    Peer_Verify,
 	mode:      cint, // the SSL_VERIFY_* mode that was set
 	allocator: Maybe(runtime.Allocator),
@@ -245,6 +260,12 @@ Tls_Session :: struct {
 	crl_skipped: int,
 	// The handshake failed because the peer's certificate broke a leaf rule.
 	rule_failed: bool,
+	// The handshake failed because the certificate is on the block list.
+	blocked:     bool,
+	// The lists that the context had when this session was created
+	// (`Tls_Ctx.block_revision` and `.revision`), for `tls_session_rejudge`.
+	block_rev:   u64,
+	crl_rev:     u64,
 }
 
 Handshake_Status :: enum {
@@ -315,6 +336,15 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 			return {}, .Bad_Argument
 		}
 		copy(buf[:], cfg.groups)
+		if fips_mode() {
+			fits, kept := list_fips_filter(buf[:], cfg.groups, fips_lacks_group)
+			if !fits {
+				return {}, .Bad_Argument
+			}
+			if kept == 0 {
+				return {}, .Fips_Refused
+			}
+		}
 		backend_groups_list(buf[:])
 		if SSL_CTX_set1_groups_list(sc, cstring(&buf[0])) != 1 {
 			return {}, .Bad_Config
@@ -327,12 +357,24 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 			return {}, .Bad_Argument
 		}
 		copy(buf[:], cfg.tls13_ciphersuites)
+		if fips_mode() {
+			fits, kept := list_fips_filter(buf[:], cfg.tls13_ciphersuites, fips_lacks_suite)
+			if !fits {
+				return {}, .Bad_Argument
+			}
+			if kept == 0 {
+				return {}, .Fips_Refused
+			}
+		}
 		if SSL_CTX_set_ciphersuites(sc, cstring(&buf[0])) != 1 {
 			return {}, .Bad_Config
 		}
 	}
 
-	if chrome && !backend_hello_ctx(sc) {
+	if chrome && (cfg.mldsa87_only || !backend_hello_ctx(sc)) {
+		return {}, .Bad_Config
+	}
+	if cfg.mldsa87_only && !backend_mldsa87_only(sc) {
 		return {}, .Bad_Config
 	}
 
@@ -345,8 +387,13 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 	hook: ^Pin_Hook
 	crl: ^Crl_Hook
 	rules: ^Rules_Hook
+	block: ^Block_Hook
 	defer if err != .None && crl != nil {
 		free(crl, allocator)
+	}
+	defer if err != .None && block != nil {
+		delete(block.keys, allocator)
+		free(block, allocator)
 	}
 	defer if err != .None && hook != nil {
 		free(hook, allocator)
@@ -376,6 +423,21 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 			crl^ = Crl_Hook{cfg.revoked_check, cfg.revoked_user, false}
 			SSL_CTX_set_cert_verify_callback(sc, crl_cert_verify, crl)
 			verify_cb_fn = crl_verify_cb
+		}
+		if cfg.block_list {
+			if !serials_sorted(cfg.blocked) {
+				return {}, .Bad_Argument
+			}
+			alloc_err: runtime.Allocator_Error
+			block, alloc_err = new(Block_Hook, allocator)
+			if alloc_err != nil {
+				return {}, .Alloc
+			}
+			block.keys, alloc_err = make([]Serial_Key, len(cfg.blocked), allocator)
+			if alloc_err != nil {
+				return {}, .Alloc
+			}
+			copy(block.keys, cfg.blocked)
 		}
 		if cfg.verify == .Pin_Or_Chain {
 			if cfg.role != .Server || cfg.pin_lookup == nil {
@@ -409,7 +471,7 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 		}
 		SSL_CTX_set_cert_verify_callback(sc, check_pin, hook)
 	}
-	if cfg.verify != .None && leaf_rules_active(cfg.rules) {
+	if cfg.verify != .None && (leaf_rules_active(cfg.rules) || block != nil) {
 		alloc_err: runtime.Allocator_Error
 		rules, alloc_err = new(Rules_Hook, allocator)
 		if alloc_err != nil {
@@ -418,7 +480,7 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 		if e := leaf_hook_fill(&rules.leaf, cfg.rules); e != .None {
 			return {}, e
 		}
-		rules.pin, rules.crl = hook, crl
+		rules.pin, rules.crl, rules.block = hook, crl, block
 		SSL_CTX_set_cert_verify_callback(sc, rules_cert_verify, rules)
 	}
 	// A server always asks the client for a certificate. It refuses a client
@@ -445,8 +507,12 @@ tls_ctx_create :: proc(cfg: Tls_Config, allocator := context.allocator) -> (ctx:
 		pin    = hook,
 		crl    = crl,
 		rules  = rules,
+		block  = block,
 	}
-	if hook != nil || crl != nil || rules != nil {
+	if block != nil {
+		out.block_revision = cfg.blocked_revision
+	}
+	if hook != nil || crl != nil || rules != nil || block != nil {
 		out.allocator = allocator
 	}
 	return out, .None
@@ -478,6 +544,12 @@ tls_ctx_destroy :: proc(ctx: ^Tls_Ctx) {
 			free(ctx.rules, a)
 		}
 	}
+	if ctx.block != nil {
+		if a, ok := ctx.allocator.?; ok {
+			delete(ctx.block.keys, a)
+			free(ctx.block, a)
+		}
+	}
 	ctx^ = {}
 }
 
@@ -503,10 +575,11 @@ check_pin :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
 // Replaces chain verification in `.Pin_Or_Chain` mode. A key the lookup accepts
 // leaves X509_V_ERR_CERT_UNTRUSTED in the store context, with success. The
 // library keeps it as the verify result, and `tls_chain_verified` reads it to
-// know that no chain was checked.
+// know that no chain was checked. `by_pin` tells the same to the caller: true
+// when the pin accepted the key. Any other key goes through `chain_verify`, with
+// the CRLs of the hook and the block list `block` (nil for none).
 @(private)
-either_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
-	hook := (^Pin_Hook)(arg)
+either_verify :: proc "contextless" (store_ctx: X509_STORE_CTX, hook: ^Pin_Hook, block: ^Block_Hook) -> (res: cint, by_pin: bool) {
 	x := X509_STORE_CTX_get0_cert(store_ctx) // borrowed
 	peer: Peer_Key
 	ok1, ok2 := false, false
@@ -516,21 +589,24 @@ either_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint 
 	}
 	if !ok1 || !ok2 {
 		X509_STORE_CTX_set_error(store_ctx, X509_V_ERR_CERT_REJECTED)
-		return 0
+		return 0, false
 	}
 	switch hook.lookup(peer, hook.user) {
 	case .Accepted:
 		X509_STORE_CTX_set_error(store_ctx, X509_V_ERR_CERT_UNTRUSTED)
-		return 1
+		return 1, true
 	case .Refused:
 		X509_STORE_CTX_set_error(store_ctx, X509_V_ERR_CERT_REJECTED)
-		return 0
+		return 0, false
 	case .Unknown:
 	}
-	if hook.crl != nil {
-		return crl_cert_verify(store_ctx, hook.crl)
-	}
-	return 1 if X509_verify_cert(store_ctx) > 0 else 0
+	return chain_verify(store_ctx, hook.crl, block), false
+}
+
+@(private)
+either_cert_verify :: proc "c" (store_ctx: X509_STORE_CTX, arg: rawptr) -> cint {
+	res, _ := either_verify(store_ctx, (^Pin_Hook)(arg), nil)
+	return res
 }
 
 // `.Pin_Or_Chain` session, after the handshake: true if the chain let the peer
@@ -703,6 +779,8 @@ tls_session_create :: proc(ctx: ^Tls_Ctx) -> (s: Tls_Session, err: Error) {
 	s.wbio = wbio
 	s.either = ctx.verify == .Pin_Or_Chain
 	s.verify = ctx.verify
+	s.block_rev = ctx.block_revision
+	s.crl_rev = ctx.revision
 	if ctx.hello == .Chrome {
 		s.hello = true
 		backend_hello_session(ssl)
@@ -752,6 +830,8 @@ tls_session_init_link :: proc(s: ^Tls_Session, ctx: ^Tls_Ctx, io: Link_Io) -> Er
 	s.link = true
 	s.either = ctx.verify == .Pin_Or_Chain
 	s.verify = ctx.verify
+	s.block_rev = ctx.block_revision
+	s.crl_rev = ctx.revision
 	if ctx.hello == .Chrome {
 		s.hello = true
 		backend_hello_session(ssl)
@@ -1019,6 +1099,7 @@ fail :: proc(s: ^Tls_Session) {
 	if vr := SSL_get_verify_result(s.ssl); vr != X509_V_OK && !(s.either && vr == X509_V_ERR_CERT_UNTRUSTED) {
 		s.verify_err = int(vr)
 		s.rule_failed = verify_note.set && verify_note.rule != .None && verify_note.err == cint(vr)
+		s.blocked = verify_note.set && verify_note.blocked && verify_note.err == cint(vr)
 		verify_text(s, int(vr))
 	}
 	verify_note = {}
@@ -1034,7 +1115,7 @@ err_put :: proc(s: ^Tls_Session, text: string) {
 
 // Our text for a failed certificate check: the library's message plus what the
 // verify callbacks saw (name, serial, place in the chain). Replaces the library's.
-@(private = "file")
+@(private)
 verify_text :: proc(s: ^Tls_Session, vr: int) {
 	note := &verify_note
 	s.err_len = 0
@@ -1046,6 +1127,11 @@ verify_text :: proc(s: ^Tls_Session, vr: int) {
 	case note.set && note.lost:
 		put(s, "the CRL is not loaded")
 		return
+	case note.set && note.block_lost && note.err == cint(vr):
+		put(s, "the block list from blocked-serials is not loaded")
+		return
+	case s.blocked:
+		put(s, "certificate revoked: it is on the block list from blocked-serials")
 	case s.rule_failed:
 		rule_text(s, note)
 	case vr == X509_V_ERR_CRL_HAS_EXPIRED:
@@ -1551,4 +1637,96 @@ tls_loopback :: proc(client, server: ^Tls_Session, max_rounds := 32) -> (cs, ss:
 		}
 	}
 	return
+}
+
+// FIPS mode: copies the `:` and `/` separated group or suite list `list` to
+// `buf` without the entries that `refused` names, in the configured order, NUL
+// terminated. A `-` entry (a removal) stays. `kept` counts the other entries
+// left; 0 means the list has nothing FIPS mode allows. A misspelled name stays,
+// so the library still reports it. `fits` is false if `buf` is too small.
+@(private)
+list_fips_filter :: proc "contextless" (buf: []u8, list: string, refused: proc "contextless" (name: string) -> bool) -> (fits: bool, kept: int) {
+	n := 0
+	put :: proc "contextless" (buf: []u8, n: ^int, c: u8) -> bool {
+		if n^ >= len(buf) - 1 {
+			return false
+		}
+		buf[n^] = c
+		n^ += 1
+		return true
+	}
+	// The separator before the next kept entry: '/' (a new tuple of groups)
+	// wins over ':' when entries between were dropped.
+	sep: u8 = 0
+	i := 0
+	for i < len(list) {
+		c := list[i]
+		if c == ':' || c == '/' {
+			if sep != '/' {
+				sep = c
+			}
+			i += 1
+			continue
+		}
+		end := i
+		for end < len(list) && list[end] != ':' && list[end] != '/' {
+			end += 1
+		}
+		entry := list[i:end]
+		i = end
+		name := entry
+		for len(name) > 0 && (name[0] == '?' || name[0] == '*' || name[0] == '-') {
+			name = name[1:]
+		}
+		removal := entry[0] == '-'
+		if !removal && refused(name) {
+			continue
+		}
+		if n > 0 && sep != 0 && !put(buf, &n, sep) {
+			return false, kept
+		}
+		sep = 0
+		for j in 0 ..< len(entry) {
+			if !put(buf, &n, entry[j]) {
+				return false, kept
+			}
+		}
+		if !removal {
+			kept += 1
+		}
+	}
+	if len(buf) == 0 {
+		return false, kept
+	}
+	buf[n] = 0
+	return true, kept
+}
+
+// The TLS 1.3 suites of the provider: every suite but ChaCha20-Poly1305.
+@(private)
+fips_lacks_suite :: proc "contextless" (name: string) -> bool {
+	return name == "TLS_CHACHA20_POLY1305_SHA256"
+}
+
+// Is `name` a TLS group that the OpenSSL FIPS provider does not have?
+@(private)
+fips_lacks_group :: proc "contextless" (name: string) -> bool {
+	lower :: proc "contextless" (c: u8) -> u8 {
+		return c + 32 if c >= 'A' && c <= 'Z' else c
+	}
+	same :: proc "contextless" (a, b: string) -> bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i in 0 ..< len(a) {
+			if lower(a[i]) != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	if same(name, "x25519") || same(name, "x448") || same(name, "secp256k1") || same(name, "x448mlkem1024") {
+		return true
+	}
+	return len(name) > 9 && same(name[:9], "brainpool")
 }

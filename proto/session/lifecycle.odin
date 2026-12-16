@@ -70,6 +70,21 @@ session_init :: proc(s: ^Session, cfg: ^Config, allocator := context.allocator) 
 		// The owner of the data channel has no epoch keys.
 		c.iv_proto -= {.Data_Epoch}
 	}
+	if c.pq_secure || c.fips_format {
+		// Bit 10 asks for the SHA-256 key chain.
+		c.iv_proto -= {.Data_Epoch}
+	}
+	if c.fips_format {
+		if c.ext_data {
+			return .Bad_Config
+		}
+		// Only AES-256-GCM.
+		for x in s.ciphers[:s.ciphers_n] {
+			if x != .Aes_256_Gcm {
+				return .Bad_Config
+			}
+		}
+	}
 	if c.iv_proto & UNSUPPORTED_IV_PROTO != {} {
 		return .Bad_Config
 	}
@@ -306,6 +321,12 @@ tls_setup :: proc(s: ^Session, cfg: ^Config) -> Error {
 		ca_pem      = cfg.ca_pem,
 		rules       = cfg.leaf_rules,
 	}
+	if cfg.fips_tls {
+		tls_fips(&tc)
+	}
+	if cfg.pq_secure {
+		tls_pq_secure(&tc)
+	}
 	if cfg.verify == .Chain {
 		tc.crl_pem = cfg.crl_pem
 		tc.revoked_check = cfg.revoked_check
@@ -347,6 +368,21 @@ tls_setup :: proc(s: ^Session, cfg: ^Config) -> Error {
 	s.tls_ctx_owned = true
 	s.tls_ctx_ptr = &s.tls_ctx
 	return .None
+}
+
+// The TLS settings of FIPS mode: the suite of `pq_secure`, any approved key.
+@(private)
+tls_fips :: proc(tc: ^ossl.Tls_Config) {
+	tc.min_version = .TLS_1_3
+	tc.tls13_ciphersuites = PQ_SECURE_SUITE
+}
+
+// The TLS settings of `pq_secure`.
+@(private)
+tls_pq_secure :: proc(tc: ^ossl.Tls_Config) {
+	tc.min_version = .TLS_1_3
+	tc.tls13_ciphersuites = PQ_SECURE_SUITE
+	tc.mldsa87_only = true
 }
 
 // -------------------------------------------------------------------- start
@@ -419,14 +455,17 @@ session_counters :: proc "contextless" (s: ^Session) -> Counters {
 	return c
 }
 
-// The data packet format of this session (`aead-epoch` was negotiated or not).
+// The data packet format of this session (an epoch flag was negotiated or not).
 // `.Baseline` until the keys are installed.
 session_data_format :: proc "contextless" (s: ^Session) -> keys.Format {
 	return s.format
 }
 
-// "baseline" or "epoch", for logs and the control bus.
+// "baseline", "epoch", "epoch-sha384" or "epoch-fips", for logs and the control bus.
 session_data_format_name :: proc "contextless" (s: ^Session) -> string {
+	if s.format == .Epoch && .Aead_Epoch_Sha384 in s.flags {
+		return "epoch-sha384"
+	}
 	return keys.format_name(s.format)
 }
 

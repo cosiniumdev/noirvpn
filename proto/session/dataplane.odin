@@ -250,6 +250,9 @@ Dp_Seal :: struct {
 	// The key that `exhausted` or `due` is about. With the data plane on another
 	// thread the session may have a newer key when the result arrives.
 	key:       u8,
+	// With `.Crypto`: the FIPS provider did not approve the operation. The
+	// session fails.
+	not_approved: bool,
 }
 
 // Seals the tunnel packet that sits at `buf[TUNNEL_HEADROOM:][:n]`, in place.
@@ -269,7 +272,8 @@ dp_seal :: proc(dp: ^Data_Plane, buf: []u8, n: int, counted: bool, now: Time) ->
 		}
 		// The payload stays where the caller put it. The packet header goes right
 		// in front of it, so it starts at `first`: 2 (the baseline format, 24
-		// bytes of header) or 14 (the epoch format, 12 bytes).
+		// bytes of header), 14 (the epoch format, 12 bytes) or 12 (the FIPS
+		// format, 14 bytes).
 		head, _ := format_room(dp.dk[idx].tx.format)
 		first := TUNNEL_HEADROOM - head
 		out := buf[first:]
@@ -299,6 +303,7 @@ dp_seal :: proc(dp: ^Data_Plane, buf: []u8, n: int, counted: bool, now: Time) ->
 			continue
 		case:
 			r.err = .Crypto
+			r.not_approved = serr == .Not_Approved
 			return
 		}
 	}
@@ -323,6 +328,7 @@ Dp_Open_Code :: enum u8 {
 	Tag, // failed authentication (or a key that refuses packets)
 	Epoch, // epoch format: outside the receive window
 	Payload, // any other error of the open
+	Not_Approved, // FIPS format: the FIPS provider did not approve the key; the session fails
 }
 
 Dp_Open :: struct {
@@ -378,6 +384,9 @@ dp_open :: proc(dp: ^Data_Plane, pkt: []u8, now: Time) -> (r: Dp_Open) {
 		return
 	case .Unknown_Epoch:
 		r.code = .Epoch
+		return
+	case .Not_Approved:
+		r.code = .Not_Approved
 		return
 	case:
 		r.code = .Payload

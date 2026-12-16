@@ -48,6 +48,9 @@ duo_expect_echo :: proc(t: ^testing.T, d: ^Duo, peer := 0, loc := #caller_locati
 
 // The checks every working connection must pass.
 check_duo :: proc(t: ^testing.T, o: Duo_Opts, loc := #caller_location) {
+	if skip_cipher(o.cipher, loc) {
+		return
+	}
 	d := duo_connect(t, o, loc = loc)
 	if d == nil {
 		return
@@ -245,6 +248,9 @@ CHACHA_ONLY := [1]push.Cipher{.Chacha20_Poly1305}
 
 @(test)
 duo_server_cipher_order :: proc(t: ^testing.T) {
+	if skip_cipher(.Chacha20_Poly1305) {
+		return
+	}
 	// The client offers all three; the first one of the server wins.
 	d := duo_connect(t, {mode = .Tls_Crypt}, proc(d: ^Duo) {
 		d.scfg.ciphers = CHACHA_FIRST[:]

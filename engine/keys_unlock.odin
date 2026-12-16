@@ -52,6 +52,17 @@ REMOVE_PASS :: "remove the passphrase from the key (openssl pkey -in KEY -out NE
 // go to `errors` and `warnings`. True: the keys wait for the terminal passphrase
 // (only with `ask` .Later).
 keys_unlock :: proc(askpass: Maybe(string), ask: Key_Ask, slots: []Key_Slot, errors, warnings: ^[dynamic]string) -> (wait: bool) {
+	// FIPS mode refuses the legacy form at once, before anyone asks for a passphrase.
+	refused := false
+	for sl in slots {
+		if len(sl.pem^) > 0 && ossl.key_pem_fips_refused(sl.pem^) {
+			append(errors, fmt.aprintf("%s: %s", sl.what, ossl.LEGACY_KEY_FIPS_TEXT))
+			refused = true
+		}
+	}
+	if refused {
+		return false
+	}
 	locked := 0
 	for sl in slots {
 		if len(sl.pem^) > 0 && ossl.key_pem_encrypted(sl.pem^) {
@@ -135,6 +146,8 @@ key_unlock :: proc(sl: Key_Slot, pass: []u8, allocator := context.allocator) -> 
 		return fmt.aprintf("%s: the passphrase does not open the key (a wrong passphrase, or a damaged key file)", sl.what, allocator = allocator)
 	case .Bad_Key:
 		return fmt.aprintf("%s: cannot read the encrypted key because the crypto library does not support its encryption, or the file is damaged", sl.what, allocator = allocator)
+	case .Legacy_Key_Fips:
+		return fmt.aprintf("%s: %s", sl.what, ossl.LEGACY_KEY_FIPS_TEXT, allocator = allocator)
 	}
 	return fmt.aprintf("%s: cannot decrypt the key (%v)", sl.what, err, allocator = allocator)
 }

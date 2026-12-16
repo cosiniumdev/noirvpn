@@ -77,6 +77,7 @@ USER_ALLOWED := [?]string {
 	"crl-verify",
 	"data-ciphers",
 	"data-ciphers-fallback",
+	"data-format",
 	"dev",
 	"dev-type",
 	"dhcp-option",
@@ -111,6 +112,7 @@ USER_ALLOWED := [?]string {
 	"ping-exit",
 	"ping-restart",
 	"ping-timer-rem",
+	"pq-level",
 	"pq-mode",
 	"port",
 	"proto",
@@ -260,7 +262,7 @@ Classifier :: struct {
 // The text is copied. The result holds secrets: free it with
 // `user_profile_destroy` (it overwrites the memory).
 user_profile_build :: proc(text: string, allocator := context.allocator) -> User_Profile {
-	return user_profile_build_for(text, false, allocator)
+	return user_profile_build_for(text, false, false, allocator)
 }
 
 // Options with no effect on mobile. On mobile they are `ignored` with the note
@@ -272,9 +274,11 @@ MOBILE_NOTE :: "no effect on mobile"
 
 // Like `user_profile_build`. With `mobile`, MOBILE_NO_EFFECT options and
 // `askpass` with no argument are ignored (the app asks for the passphrase).
-// The daemon and desktop service use `mobile` false.
-user_profile_build_for :: proc(text: string, mobile: bool, allocator := context.allocator) -> User_Profile {
+// The daemon and desktop service use `mobile` false. `fips`: build with the
+// rules of FIPS mode (`Parsed.fips`).
+user_profile_build_for :: proc(text: string, mobile: bool, fips := false, allocator := context.allocator) -> User_Profile {
 	parsed := parse_text(text, "profile", Parse_Options{no_files = true, wipeable = true}, allocator)
+	parsed.fips = fips
 	n_parse := len(parsed.diags)
 	c := Classifier {
 		alloc  = store_allocator(parsed.store),

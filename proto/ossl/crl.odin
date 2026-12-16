@@ -58,6 +58,10 @@ NOTE_CN_MAX :: 32
 Verify_Note :: struct {
 	set:        bool,
 	lost:       bool,
+	// The certificate is on the block list (`err` is CERT_REVOKED), or the block
+	// list is lost (`err` is UNABLE_TO_GET_CRL). See blocked.odin.
+	blocked:    bool,
+	block_lost: bool,
 	err:        cint,
 	depth:      int,
 	cn:         [NOTE_CN_MAX]u8,
@@ -69,6 +73,7 @@ Verify_Note :: struct {
 	ku:         u8,
 	role:       Eku_Role,
 	name:       Leaf_Name_Kind,
+	field:      Match_Field,
 	text:       [RULE_TEXT_MAX]u8,
 	text_len:   int,
 }

@@ -698,6 +698,7 @@ finish :: proc(b: ^Build) {
 	// Lists.
 	t.fingerprints = b.fingerprints[:]
 	t.remote_cert_ku = b.remote_cert_ku[:]
+	t.client_cert_match = b.cert_match[:]
 	c.routes = b.routes[:]
 	c.routes6 = b.routes6[:]
 	c.bus_allow = b.bus_allow[:]
@@ -713,7 +714,12 @@ finish :: proc(b: ^Build) {
 	if t.version_min != .Default && t.version_max != .Default && t.version_min > t.version_max {
 		gerr(b, b.first["tls-version-min"], "tls-version-min is higher than tls-version-max")
 	}
-	if t.tls_groups != "" && "pq-mode" in b.first {
+	if b.fips || c.data_format == .Fips {
+		finish_fips(b)
+	}
+	if t.pq_level == .Secure {
+		finish_pq_level(b)
+	} else if t.tls_groups != "" && "pq-mode" in b.first && !b.fips {
 		// An explicit group list wins over pq-mode.
 		hybrid := strings.contains(t.tls_groups, "MLKEM")
 		d := b.first["pq-mode"]
@@ -763,6 +769,116 @@ finish :: proc(b: ^Build) {
 		finish_server(b)
 	case .None:
 	}
+}
+
+// FIPS mode, or `data-format fips` (the data format only):
+// - the data format is `fips`: AES-256-GCM only, the user-space data path
+// - FIPS mode also:
+//   - a data cipher named without `?` other than AES-256-GCM is an error; `?`
+//     entries and DEFAULT are cut down
+//   - the control channel of `pq-level secure` without its key rules: TLS 1.3
+//     (the session layer adds the AES-256 suite) and `pq-mode require`, whose
+//     groups are SecP384r1MLKEM1024 and X25519MLKEM768
+//   - `pq-level secure` in the config still applies all of its rules
+@(private)
+finish_fips :: proc(b: ^Build) {
+	c := &b.common
+	t := &c.tls
+	what := "FIPS mode" if b.fips else "data-format fips"
+	if b.fips {
+		c.fips = true
+		if d, ok := b.first["data-format"]; ok && c.data_format == .Auto {
+			gwarn(b, d, "FIPS mode always uses data-format fips")
+		}
+		for x in Cipher {
+			if x != .Aes_256_Gcm && x in b.ciphers_named {
+				gerr(b, b.ciphers_at, "FIPS mode allows only the data cipher AES-256-GCM, but data-ciphers lists %s; remove it, or write ?%s to skip it", cipher_name(x), cipher_name(x))
+			}
+		}
+		if d, ok := b.first["pq-mode"]; ok && t.pq_mode == .Off {
+			gerr(b, d, "FIPS mode needs the post-quantum key exchange, but pq-mode is off")
+		}
+		t.pq_mode = .Require
+		if t.tls_groups != "" && !fips_groups_ok(t.tls_groups) {
+			gerr(b, b.first["tls-groups"], "FIPS mode needs the group SecP384r1MLKEM1024, SecP256r1MLKEM768 or X25519MLKEM768, but tls-groups '%s' has none of them", t.tls_groups)
+		}
+		if t.version_max == .V1_2 {
+			gerr(b, b.first["tls-version-max"], "FIPS mode needs TLS 1.3, but tls-version-max is 1.2")
+		}
+		t.version_min = .V1_3
+	}
+	c.data_format = .Fips
+	has_aes256 := false
+	for x in c.data_ciphers {
+		has_aes256 ||= x == .Aes_256_Gcm
+	}
+	if !has_aes256 {
+		gerr(b, b.ciphers_at, "%s needs the cipher AES-256-GCM, but data-ciphers does not include it", what)
+	}
+	list := make([]Cipher, 1, b.alloc)
+	list[0] = .Aes_256_Gcm
+	c.data_ciphers = list
+	// The kernel module and the DCO service have no FIPS data format.
+	if c.datapath != .Userspace {
+		gwarn(b, b.first["datapath"], "%s runs the data channel in this process (datapath userspace): the kernel module and the DCO service do not have the FIPS data format", what)
+		c.datapath = .Userspace
+	}
+}
+
+// `pq-level secure`: sets the options it covers. An explicit option that rules out
+// what it needs is an error. A wider list is cut down to the one value.
+@(private)
+finish_pq_level :: proc(b: ^Build) {
+	c := &b.common
+	t := &c.tls
+	d := b.first["pq-level"]
+	what := "pq-level secure"
+	if "pq-mode" in b.first && t.pq_mode == .Off {
+		gerr(b, d, "%s needs a post-quantum key exchange, but pq-mode is off", what)
+	}
+	t.pq_mode = .Require
+	if t.tls_groups != "" && !groups_have(t.tls_groups, PQ_SECURE_GROUP) {
+		gerr(b, d, "%s needs the group %s, but tls-groups '%s' does not include it", what, PQ_SECURE_GROUP, t.tls_groups)
+	}
+	t.tls_groups = PQ_SECURE_GROUP
+	if t.version_max == .V1_2 {
+		gerr(b, d, "%s needs TLS 1.3, but tls-version-max is 1.2", what)
+	}
+	t.version_min = .V1_3
+	has_aes256 := false
+	for x in c.data_ciphers {
+		has_aes256 ||= x == .Aes_256_Gcm
+	}
+	if !has_aes256 {
+		gerr(b, d, "%s needs the cipher AES-256-GCM, but data-ciphers does not include it", what)
+	}
+	list := make([]Cipher, 1, b.alloc)
+	list[0] = .Aes_256_Gcm
+	c.data_ciphers = list
+	if b.role == .Server {
+		if "min-key-level" in b.first && b.server.min_key_level != .Mldsa87 {
+			gwarn(b, b.first["min-key-level"], "%s accepts only ML-DSA-87 client keys, so the lower min-key-level is not used", what)
+		}
+		b.server.min_key_level = .Mldsa87
+	}
+}
+
+// Is `name` in a colon separated group list? A leading `*` marks a key share.
+@(private)
+groups_have :: proc(list, name: string) -> bool {
+	it := list
+	for g in strings.split_iterator(&it, ":") {
+		if strings.equal_fold(strings.trim_prefix(g, "*"), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// A hybrid group that the FIPS provider approves is in the list.
+@(private)
+fips_groups_ok :: proc(list: string) -> bool {
+	return groups_have(list, PQ_SECURE_GROUP) || groups_have(list, "X25519MLKEM768") || groups_have(list, "SecP256r1MLKEM768")
 }
 
 @(private)

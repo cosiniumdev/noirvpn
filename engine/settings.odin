@@ -234,6 +234,10 @@ settings_load :: proc(s: ^Settings, cfg: ^config.Config, ask := Key_Ask.Never) -
 		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else (config.PQ_GROUPS_PHONE if ask == .Guest else config.PQ_GROUPS)
 	}
 
+	if c.tls.pq_level == .Secure {
+		pq_secure_problems(&s.errors, s.cert_pem, s.ca_pem)
+	}
+
 	// The control wrapping of each remote.
 	s.conns = make([]Conn_Keys, len(c.connections))
 	for conn, i in c.connections {
@@ -304,6 +308,18 @@ settings_load :: proc(s: ^Settings, cfg: ^config.Config, ask := Key_Ask.Never) -
 		}
 	}
 	return len(s.errors) == 0
+}
+
+// `pq-level secure`: every certificate of ours and of the CA file needs an ML-DSA-87
+// key. Without this check the handshake would fail with a reason that is hard to read.
+// Text that is empty is not checked.
+pq_secure_problems :: proc(errors: ^[dynamic]string, cert_pem, ca_pem: []u8) {
+	if len(cert_pem) > 0 && !ossl.certs_have_key_type(cert_pem, .Mldsa87) {
+		append(errors, fmt.aprintf("pq-level secure needs an ML-DSA-87 key in every certificate of cert and extra-certs"))
+	}
+	if len(ca_pem) > 0 && !ossl.certs_have_key_type(ca_pem, .Mldsa87) {
+		append(errors, fmt.aprintf("pq-level secure needs an ML-DSA-87 key in every certificate of ca"))
+	}
 }
 
 @(private = "file")

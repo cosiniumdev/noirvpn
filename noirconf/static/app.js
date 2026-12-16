@@ -28,6 +28,46 @@
   document.addEventListener("htmx:afterSettle", syncTls);
   document.addEventListener("DOMContentLoaded", syncTls);
 
+  // Client certificate rules: Add copies the blank row of the template with the next number, and
+  // Remove deletes a row. The server reads the rows by the number in their field names.
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest("[data-act]") : null;
+    var box = btn && btn.closest(".matchbox");
+    if (!box) return;
+    if (btn.dataset.act === "match-remove") {
+      var row = btn.closest(".matchrow");
+      if (row) row.remove();
+    } else if (btn.dataset.act === "match-add") {
+      var tpl = box.querySelector("template.matchtpl");
+      var list = box.querySelector(".matchrows");
+      if (!tpl || !list) return;
+      var next = 0;
+      list.querySelectorAll(".matchrow").forEach(function (r) {
+        next = Math.max(next, (parseInt(r.dataset.n, 10) || 0) + 1);
+      });
+      list.insertAdjacentHTML("beforeend", tpl.innerHTML.replace(/__N__/g, String(next)));
+      var input = list.lastElementChild && list.lastElementChild.querySelector('input[name$=".value"]');
+      if (input) input.focus();
+    }
+  });
+
+  // The types "domain" does not fit the fields that hold no name: it is off for them.
+  var EXACT_ONLY = { ou: 1, o: 1, "san-uri": 1 };
+  function syncMatchRow(row) {
+    var field = row.querySelector('select[name$=".field"]');
+    var type = row.querySelector('select[name$=".type"]');
+    if (!field || !type) return;
+    var exact = !!EXACT_ONLY[field.value];
+    Array.prototype.forEach.call(type.options, function (o) {
+      if (o.value === "domain") o.disabled = exact;
+    });
+    if (exact && type.value === "domain") type.value = "exact";
+  }
+  document.addEventListener("change", function (ev) {
+    var t = ev.target;
+    if (t && t.name && /^v\.match\.\d+\.field$/.test(t.name)) syncMatchRow(t.closest(".matchrow"));
+  });
+
   // Create with Essentials: the WebSocket path follows the server name until the user edits it.
   document.addEventListener("input", function (ev) {
     var t = ev.target;

@@ -28,6 +28,9 @@ PW_HASH_MAX :: 64
 // Shortest accepted salt and hash.
 PW_SALT_MIN :: 1
 PW_HASH_MIN :: 16
+// FIPS mode: the lower bounds of the FIPS provider for PBKDF2 (SP 800-132).
+PW_FIPS_SALT_MIN :: 16
+PW_FIPS_ITERATIONS_MIN :: 1000
 // The file may not be larger than this, and a line may not be longer.
 PW_FILE_MAX :: 8 * 1024 * 1024
 PW_LINE_MAX :: 1024
@@ -55,6 +58,7 @@ Pw_Table :: struct {
 	decoy_iterations: int,
 	decoy_salt_n:     int,
 	decoy_hash_n:     int,
+	fips:       bool,
 	allocator:  mem.Allocator,
 }
 
@@ -166,10 +170,12 @@ pw_warn :: proc(t: ^Pw_Table, line: int, text: string) {
 }
 
 // Parses the text of a hash file. Always gives a table; read `warnings`. A line
-// that is wrong is left out.
-pw_parse :: proc(text: string, allocator := context.allocator) -> ^Pw_Table {
+// that is wrong is left out. `fips`: a line under the bounds of FIPS mode
+// (PW_FIPS_SALT_MIN, PW_FIPS_ITERATIONS_MIN) is wrong too.
+pw_parse :: proc(text: string, fips := false, allocator := context.allocator) -> ^Pw_Table {
 	t := new(Pw_Table, allocator)
 	t.allocator = allocator
+	t.fips = fips
 	t.entries = make([dynamic]Pw_Entry, allocator)
 	t.index = make(map[string]int, allocator = allocator)
 	t.warnings = make([dynamic]string, allocator)
@@ -216,7 +222,7 @@ pw_add_line :: proc(t: ^Pw_Table, n: int, line: string) {
 		return
 	}
 	e: Pw_Entry
-	why := pw_parse_hash(hash_text, &e)
+	why := pw_parse_hash(hash_text, &e, t.fips)
 	if why != "" {
 		t.skipped += 1
 		pw_warn(t, n, strings.concatenate({"user ", user, ": ", why, ", so the line was skipped"}, context.temp_allocator))
@@ -240,8 +246,8 @@ pw_add_line :: proc(t: ^Pw_Table, n: int, line: string) {
 }
 
 // `pbkdf2-sha256:<iterations>:<salt>:<hash>`. Returns "" when it is right, else
-// the reason (never has the text of the hash).
-pw_parse_hash :: proc(text: string, e: ^Pw_Entry) -> string {
+// the reason (never has the text of the hash). `fips`: also the bounds of FIPS mode.
+pw_parse_hash :: proc(text: string, e: ^Pw_Entry, fips := false) -> string {
 	parts: [5]string
 	count := 0
 	rest := text
@@ -284,6 +290,9 @@ pw_parse_hash :: proc(text: string, e: ^Pw_Entry) -> string {
 		return "the hash must be base64 of 16 to 64 bytes"
 	}
 	e.hash_n = u8(n)
+	if fips && (e.salt_n < PW_FIPS_SALT_MIN || e.iterations < PW_FIPS_ITERATIONS_MIN) {
+		return "FIPS mode needs a salt of 16 bytes or more and 1000 iterations or more"
+	}
 	return ""
 }
 

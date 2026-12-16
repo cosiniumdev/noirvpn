@@ -1,6 +1,7 @@
 """The server option form: defaults, reading a form, and applying it to a config."""
 import json
 import os
+import re
 
 import ovpnconf
 from ovpnconf import Config, ConfError, tokenize
@@ -98,6 +99,12 @@ def tls_on(cfg_or_values):
     return bool(got) and got[0].startswith("tls") and got[0].endswith("-server")
 
 
+def pq_secure(cfg_or_values):
+    """True when a Config or option values have pq-level secure. The last line counts."""
+    got = cfg_or_values.get("pq-level") or []
+    return bool(got) and list(got[-1]) == ["secure"]
+
+
 def _first_value(src, name):
     if src is None:
         return None
@@ -151,7 +158,7 @@ def parse_form(form, opts, existing=None):
             arglists.append(args)
         else:
             values[name] = arglists
-    _virtual(form, values, existing)
+    _virtual(form, values, existing, errors)
     return values, errors
 
 
@@ -175,11 +182,14 @@ def cipher_value(form, existing):
     return ":".join(names) if names else None
 
 
-def _virtual(form, values, existing):
-    """The switches "Run as TLS server" and "Use kernel DCO", and the cipher boxes."""
+def _virtual(form, values, existing, errors=None):
+    """The switches "Run as TLS server" and "Use kernel DCO", the cipher boxes and the rule rows."""
     val = cipher_value(form, existing)
     if val:
         values["data-ciphers"] = [[val]]
+    rules = match_value(form, existing, errors if errors is not None else [])
+    if rules:
+        values["client-cert-match"] = rules
     if form.get("v.tls") in ("on", "1"):
         cur = existing.first("proto") if existing is not None else None
         if cur and tls_on(existing):
@@ -191,6 +201,119 @@ def _virtual(form, values, existing):
         values["datapath"] = [["dco"]]
     elif cur and cur[0] in DATAPATH_KEEP:
         values["datapath"] = [cur]
+
+
+# The rules of client-cert-match. The field is the certificate part that a rule looks at. The
+# types that a field accepts follow the daemon: "domain" does not fit a field that holds no name.
+MATCH_FIELDS = [
+    ("cn", "Common name (CN)"),
+    ("ou", "Organizational unit (OU)"),
+    ("o", "Organization (O)"),
+    ("san-dns", "SAN DNS name"),
+    ("san-email", "SAN email address"),
+    ("san-upn", "SAN user principal name"),
+    ("san-uri", "SAN URI"),
+]
+MATCH_TYPES = [("exact", "equals"), ("domain", "is in the domain")]
+MATCH_ALLOWED = {
+    "cn": ("exact", "domain"),
+    "ou": ("exact",),
+    "o": ("exact",),
+    "san-dns": ("exact", "domain"),
+    "san-email": ("exact", "domain"),
+    "san-upn": ("exact", "domain"),
+    "san-uri": ("exact",),
+}
+MATCH_MAX_RULES = 32
+MATCH_MAX_VALUE = 255
+
+_MATCH_KEY = re.compile(r"^v\.match\.(\d{1,6})\.(field|type|value|raw)$")
+
+
+def match_rows(cur):
+    """The rows of the rule editor for the lines of client-cert-match, in file order.
+
+    A line with three arguments is a normal row, even when the field or type is not known: the
+    editor shows the odd text and the form refuses it when it is posted. Any other line is a "raw"
+    row that shows the whole line as text, so that it is not lost.
+    """
+    rows = []
+    for args in cur or []:
+        if len(args) == 3:
+            rows.append({"field": args[0], "type": args[1], "value": args[2], "raw": None})
+        else:
+            rows.append({"field": "", "type": "", "value": "", "raw": join_args(args)})
+    return rows
+
+
+def match_form_rows(form):
+    """The posted rows "v.match.N.field", ".type", ".value" and ".raw", ordered by N."""
+    rows = {}
+    for key, val in form.items():
+        m = _MATCH_KEY.match(key)
+        if m:
+            rows.setdefault(int(m.group(1)), {})[m.group(2)] = val
+    return [rows[n] for n in sorted(rows)]
+
+
+def match_problem(field, typ, value):
+    """Why a rule is not valid, or None."""
+    if field not in MATCH_ALLOWED:
+        return "unknown field '%s'; use %s" % (field, ", ".join(f for f, _ in MATCH_FIELDS))
+    if typ not in dict(MATCH_TYPES):
+        return "unknown type '%s'; use exact or domain" % typ
+    if typ not in MATCH_ALLOWED[field]:
+        return "the type %s does not fit %s; use exact" % (typ, field)
+    if not value:
+        return "the value is empty"
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return "the value has a control character"
+    if len(value.encode("utf-8")) > MATCH_MAX_VALUE:
+        return "the value is longer than %d bytes" % MATCH_MAX_VALUE
+    if typ == "domain" and value in (".", "@"):
+        return "the value is empty after the leading '%s'" % value
+    return None
+
+
+def match_value(form, existing, errors):
+    """The client-cert-match lines of a posted form: [[field, type, value], ...].
+
+    A form without the rule editor (no "v.match" marker and no row) leaves the lines of the
+    current config as they are, because a missing editor must not remove a rule. A row with no
+    value is a blank row and is ignored. With errors, the rows come back as typed, for the form
+    to show again, and the caller must not write them.
+    """
+    rows = match_form_rows(form)
+    if "v.match" not in form and not rows:
+        return existing.get("client-cert-match") if existing is not None else []
+    out = []
+    for row in rows:
+        raw = (row.get("raw") or "").strip()
+        if raw:
+            try:
+                args = split_args(raw)
+            except ConfError as e:
+                errors.append("client-cert-match: %s" % e)
+                out.append([raw])
+                continue
+            if len(args) != 3:
+                errors.append("client-cert-match: needs FIELD TYPE VALUE, got %d argument(s) in '%s'"
+                              % (len(args), raw))
+                out.append(args)
+                continue
+            field, typ, value = args
+        else:
+            field, typ = row.get("field", ""), row.get("type", "")
+            value = (row.get("value") or "").strip()
+            if not value:
+                continue
+        out.append([field, typ, value])
+        why = match_problem(field, typ, value)
+        if why:
+            errors.append("client-cert-match: rule %d: %s" % (len(out), why))
+    if len(out) > MATCH_MAX_RULES:
+        errors.append("client-cert-match: at most %d rules, got %d" % (MATCH_MAX_RULES, len(out)))
+    return out
 
 
 def apply_values(cfg, values, opts, order=None):

@@ -52,6 +52,9 @@ expect_echo :: proc(t: ^testing.T, m: ^Sim, loc := #caller_location) {
 
 // The checks every working connection must pass.
 check_basic :: proc(t: ^testing.T, o: Fake_Opts, chunk := 0, loc := #caller_location) {
+	if skip_cipher(o.cipher, loc) {
+		return
+	}
 	m := connect(t, o, chunk, loc = loc)
 	if m == nil {
 		return
@@ -290,6 +293,9 @@ rekey_cycle :: proc(t: ^testing.T, m: ^Sim, by_client: bool, loc := #caller_loca
 }
 
 rekey_test :: proc(t: ^testing.T, o: Fake_Opts, by_client: bool, rounds := 3, chunk := 0, loc := #caller_location) {
+	if skip_cipher(o.cipher, loc) {
+		return
+	}
 	m := connect(t, o, chunk, loc = loc)
 	if m == nil {
 		return

@@ -63,6 +63,8 @@ NCP_FAIL_MISSING_DATA_V2 :: "Data channel negotiation failed (missing DATA_V2)"
 // SPEC-GAP: the spec says a server that forces EKM fails a client without
 // bit 3 but gives no text. This one is ours.
 NCP_FAIL_MISSING_KEY_EXPORT :: "Data channel negotiation failed (missing TLS key export)"
+// A server in FIPS mode and a client without the FIPS data format.
+NCP_FAIL_MISSING_FIPS_FORMAT :: "Data channel negotiation failed (the server is in FIPS mode and needs the aead-epoch-fips data format of noirvpn; it is on with FIPS mode or data-format fips)"
 
 // ------------------------------------------------------------ protocol flags
 
@@ -71,7 +73,12 @@ Protocol_Flag :: enum u8 {
 	Tls_Ekm, // `tls-ekm`: data keys from the exporter
 	Dyn_Tls_Crypt, // `dyn-tls-crypt`
 	Aead_Epoch, // `aead-epoch`: epoch data key format
+	Aead_Epoch_Sha384, // `aead-epoch-sha384`: the same with a SHA-384 key chain (noirvpn only)
+	Aead_Epoch_Fips, // `aead-epoch-fips`: the FIPS data format (noirvpn only)
 }
+
+// The flags that select an epoch data format. A server pushes at most one.
+EPOCH_FLAGS :: Protocol_Flags{.Aead_Epoch, .Aead_Epoch_Sha384, .Aead_Epoch_Fips}
 
 Protocol_Flags :: bit_set[Protocol_Flag;u8]
 
@@ -86,6 +93,10 @@ protocol_flag_name :: proc "contextless" (f: Protocol_Flag) -> string {
 		return "dyn-tls-crypt"
 	case .Aead_Epoch:
 		return "aead-epoch"
+	case .Aead_Epoch_Sha384:
+		return "aead-epoch-sha384"
+	case .Aead_Epoch_Fips:
+		return "aead-epoch-fips"
 	}
 	return ""
 }
@@ -109,6 +120,9 @@ Server_Offer :: struct {
 	// Protocol flags the server enables when the client supports them.
 	// `.Tls_Ekm` is always used; the others only if listed here.
 	allow:   Protocol_Flags,
+	// FIPS mode: a client without `IV_NOIR_EPOCH=fips` fails
+	// (`.Missing_Fips_Format`).
+	require_fips: bool,
 }
 
 Negotiation_Failure :: enum u8 {
@@ -116,6 +130,7 @@ Negotiation_Failure :: enum u8 {
 	No_Shared_Cipher,
 	Missing_Data_V2,
 	Missing_Key_Export,
+	Missing_Fips_Format,
 }
 
 // The reason text for AUTH_FAILED.
@@ -129,6 +144,8 @@ negotiation_failure_text :: proc "contextless" (f: Negotiation_Failure) -> strin
 		return NCP_FAIL_MISSING_DATA_V2
 	case .Missing_Key_Export:
 		return NCP_FAIL_MISSING_KEY_EXPORT
+	case .Missing_Fips_Format:
+		return NCP_FAIL_MISSING_FIPS_FORMAT
 	}
 	return ""
 }
@@ -201,6 +218,11 @@ negotiate_server :: proc(peer: ^Peer_Info, options_cipher: string, offer: ^Serve
 		n.failure = .Missing_Key_Export
 		return
 	}
+	// FIPS mode: the client must have the FIPS format (and so `protocol-flags`).
+	if offer.require_fips && (!peer.epoch_fips || .Cc_Exit_Notify not_in peer.proto) {
+		n.failure = .Missing_Fips_Format
+		return
+	}
 	c, push, f := ncp_select(peer_info_ciphers(peer), peer.ncp, options_cipher, offer.ciphers)
 	if f != .None {
 		n.failure = f
@@ -220,7 +242,19 @@ negotiate_server :: proc(peer: ^Peer_Info, options_cipher: string, offer: ^Serve
 	if .Dyn_Tls_Crypt in offer.allow && .Dyn_Tls_Crypt in peer.proto {
 		n.flags += {.Dyn_Tls_Crypt}
 	}
-	if .Aead_Epoch in offer.allow && .Data_Epoch in peer.proto {
+	// At most one. A client announces SHA-384 only with `pq-level secure`, and
+	// the FIPS format only in FIPS mode or with `data-format fips`. The FIPS
+	// format has AES-256-GCM only.
+	switch {
+	case peer.epoch_fips:
+		if .Aead_Epoch_Fips in offer.allow && c == .Aes_256_Gcm {
+			n.flags += {.Aead_Epoch_Fips}
+		} else if offer.require_fips {
+			n.failure = .No_Shared_Cipher
+		}
+	case .Aead_Epoch_Sha384 in offer.allow && peer.epoch_sha384:
+		n.flags += {.Aead_Epoch_Sha384}
+	case .Aead_Epoch in offer.allow && .Data_Epoch in peer.proto:
 		n.flags += {.Aead_Epoch}
 	}
 	return

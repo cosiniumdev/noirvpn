@@ -39,6 +39,11 @@ Server_Settings :: struct {
 	// for no certificate and the clients log in by password only.
 	password_only: bool,
 	crl:          Crl_State, // `crl-verify`
+	blocked:      Blocked_State, // `blocked-serials`
+	// What the TLS contexts load before each new session. Its pointers are set
+	// when the session config is made (`srv_session_config`), because this struct
+	// may move before then.
+	prep:         Tls_Prep,
 	// Rules for client certificates and the TLS version range.
 	rules:        ossl.Leaf_Rules,
 	tls_min:      ossl.Tls_Version,
@@ -78,6 +83,7 @@ server_settings_destroy :: proc(s: ^Server_Settings) {
 	delete(s.key_pem)
 	delete(s.ca_pem)
 	crl_destroy(&s.crl)
+	blocked_destroy(&s.blocked)
 	leaf_rules_free(&s.rules)
 	delete(s.ciphers)
 	for e in s.errors {
@@ -120,7 +126,7 @@ SERVER_NOT_DONE := [?]Not_Done {
 
 // Options that judge a client certificate. A server with password logins
 // only asks for none, so they have nothing to act on.
-PASSWORD_ONLY_IGNORED :: [?]string{"crl-verify", "remote-cert-tls", "remote-cert-ku", "remote-cert-eku", "verify-x509-name", "x509-username-field"}
+PASSWORD_ONLY_IGNORED :: [?]string{"crl-verify", "blocked-serials", "client-cert-match", "remote-cert-tls", "remote-cert-ku", "remote-cert-eku", "verify-x509-name", "x509-username-field"}
 
 Not_Done :: struct {
 	name: string,
@@ -218,6 +224,17 @@ server_settings_load :: proc(s: ^Server_Settings, cfg: ^config.Config, ask := Ke
 			add_warning(s, "crl-verify has no effect, because the clients are checked by their key (peers file or peer-fingerprint) and there is no certificate chain to check against a revocation list")
 		}
 	}
+	chain_checked := s.verify == .Chain || s.verify == .Pin_Or_Chain
+	if c.tls.blocked_serials != "" {
+		if chain_checked {
+			blocked_init(&s.blocked, c.tls.blocked_serials, &s.errors)
+		} else if !s.password_only {
+			add_warning(s, "blocked-serials has no effect, because the clients are checked by their key (peers file or peer-fingerprint) and there is no certificate chain to check the serial number of a certificate (remove the key of a client to refuse it)")
+		}
+	}
+	if len(c.tls.client_cert_match) > 0 && !chain_checked && !s.password_only {
+		add_warning(s, "client-cert-match has no effect, because the clients are checked by their key (peers file or peer-fingerprint) and there is no certificate chain, so the fields of a certificate are not judged")
+	}
 	if config.key_source_is_set(c.tls.cert) {
 		s.cert_pem = read_key_source(&s.errors, c.tls.cert, "cert")
 		if config.key_source_is_set(c.tls.extra_certs) {
@@ -249,6 +266,10 @@ server_settings_load :: proc(s: ^Server_Settings, cfg: ^config.Config, ask := Ke
 		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else "X25519:P-256:P-384:P-521"
 	case .Require:
 		s.groups = c.tls.tls_groups if c.tls.tls_groups != "" else config.PQ_GROUPS
+	}
+
+	if c.tls.pq_level == .Secure {
+		pq_secure_problems(&s.errors, s.cert_pem, s.ca_pem)
 	}
 
 	// The control channel wrapping: one plain mode, and tls-crypt-v2 on top or

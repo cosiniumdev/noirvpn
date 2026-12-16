@@ -306,7 +306,11 @@ acl_filter_apply :: proc(d: ^Daemon) {
 			logf(.Notice, "reload: no allow-inbound line, so every connection from the tunnel passes")
 		}
 	case d.acl == nil:
-		acl_attach(d)
+		if !acl_attach(d) {
+			// No filter must never mean that every connection passes.
+			fatal(d, .System, "reload: the allow-inbound filter cannot start, so the daemon stops")
+			return
+		}
 		if po := acl_live_pushed(d); po != nil && d.acl != nil {
 			// A flow that the client started before is added again by its next
 			// outbound packet.

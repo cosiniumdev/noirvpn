@@ -506,7 +506,11 @@ srv_session_config :: proc(d: ^Srv, proto: config.Proto, daemon := false) -> ses
 	sc.client_cert_optional = s.cert_optional
 	sc.leaf_rules = s.rules
 	sc.tls_min, sc.tls_max = s.tls_min, s.tls_max
-	crl_server_config(&sc, &s.crl)
+	s.prep = Tls_Prep {
+		crl     = &s.crl,
+		blocked = &s.blocked,
+	}
+	revocation_server_config(&sc, &s.prep)
 	if s.verify == .Pinned {
 		if c.peer_keys != "" {
 			sc.pin_check = server.pin_check
@@ -521,6 +525,9 @@ srv_session_config :: proc(d: ^Srv, proto: config.Proto, daemon := false) -> ses
 	}
 	sc.tls_groups = s.groups
 	sc.ciphers = s.ciphers
+	sc.pq_secure = t.pq_level == .Secure
+	sc.fips_format = c.data_format == .Fips
+	sc.fips_tls = c.fips
 	mtu := server_tun_mtu(c)
 	sc.tun_mtu = mtu
 	sc.push_tun_mtu = mtu
@@ -1220,6 +1227,7 @@ run_server_role :: proc(cfg: ^config.Config, cli: Cli) -> Exit {
 			return .Config
 		}
 		fmt.printfln("daemon: server, %d listener(s), %d key(s) in the peers file", len(cfg.server.listens), settings.peer_count)
+		fmt.printfln("daemon: %s", fips_version_text(ossl.fips_status()))
 		if cfg.server.peer_passwords != "" {
 			fmt.printfln("daemon: %d user(s) in the password file", settings.user_count)
 		}
@@ -1245,6 +1253,7 @@ run_server_role :: proc(cfg: ^config.Config, cli: Cli) -> Exit {
 		logf(.Warn, "%s", w)
 	}
 	crl_log_start(&settings.crl)
+	blocked_log_start(&settings.blocked)
 	aead_start()
 	// The bus settings are a config matter (exit 1) whatever the privileges are.
 	name := bus_instance_name(cli.name, cfg)

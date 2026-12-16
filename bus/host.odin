@@ -655,6 +655,8 @@ worker_main :: proc(t: ^thread.Thread) {
 		sync.mutex_unlock(&h.mu)
 
 		serve(h, w, &m)
+		// Only this thread can free its temporary allocator, so it does so after each message.
+		free_all(context.temp_allocator)
 
 		sync.mutex_lock(&h.mu)
 		h.busy_workers -= 1

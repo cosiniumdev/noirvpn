@@ -37,8 +37,10 @@ Error :: enum {
 	Bad_Key, // private key PEM could not be parsed, or does not match the certificate
 	Key_Encrypted, // the private key is encrypted and no passphrase was given
 	Bad_Passphrase, // the passphrase does not open the encrypted private key
+	Legacy_Key_Fips, // FIPS mode: the key has the legacy PEM encryption (MD5), see `key_pem_decrypt`
 	Bad_Crl, // CRL PEM has no CRL, or one that could not be parsed
 	Bad_Config, // a TLS setting was refused by the library (groups, version, CA list)
+	Fips_Refused, // FIPS mode: no entry of a group or suite list is approved (`list_fips_filter`)
 	Lib, // any other failure inside the C library
 }
 

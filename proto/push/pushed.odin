@@ -1301,9 +1301,9 @@ Validate_Failure :: enum u8 {
 	Cipher_Not_Allowed,
 	// No cipher was pushed and the server's options cipher is not usable.
 	No_Usable_Cipher,
-	// `aead-epoch` without a peer id in force.
+	// An epoch flag without a peer id in force.
 	Epoch_Needs_Peer_Id,
-	// `aead-epoch` without a negotiated AEAD cipher.
+	// An epoch flag without a negotiated AEAD cipher.
 	Epoch_Needs_Aead,
 	// `tun-mtu` above what the client announced (or announced nothing).
 	Mtu_Too_Large,
@@ -1347,7 +1347,7 @@ pushed_options_validate :: proc(po: ^Pushed_Options, p: ^Validate_Params) -> (r:
 		r.failure, r.option = .No_Usable_Cipher, "cipher"
 		return
 	}
-	if .Aead_Epoch in po.protocol_flags {
+	if EPOCH_FLAGS & po.protocol_flags != {} {
 		if po.peer_id == nil && !p.have_peer_id {
 			r.failure, r.option = .Epoch_Needs_Peer_Id, "protocol-flags"
 			return

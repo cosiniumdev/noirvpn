@@ -237,3 +237,19 @@ test_pw_decoy_follows_the_file :: proc(t: ^testing.T) {
 		testing.expect_value(t, hash_n, 32)
 	}
 }
+
+// FIPS mode: the salt and iteration bounds of SP 800-132.
+@(test)
+test_pw_fips_bounds :: proc(t: ^testing.T) {
+	salt8 := "AAECAwQFBgc="
+	text := strings.concatenate({line("a", 1000), line("b", 999), line("c", 260000, salt8)}, context.temp_allocator)
+	tab := pw_parse(text, true)
+	testing.expect_value(t, pw_len(tab), 1)
+	testing.expect(t, pw_find(tab, "a") != nil)
+	testing.expect_value(t, tab.skipped, 2)
+	testing.expect(t, len(tab.warnings) == 2 && strings.contains(tab.warnings[0], "FIPS mode needs a salt of 16 bytes or more and 1000 iterations or more"))
+	pw_destroy(tab)
+	tab = pw_parse(text)
+	testing.expect_value(t, pw_len(tab), 3)
+	pw_destroy(tab)
+}

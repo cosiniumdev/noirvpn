@@ -11,6 +11,7 @@ import urllib.parse
 import helpers
 import auth
 import fixtures
+import optforms
 import pki
 import web
 
@@ -402,6 +403,114 @@ class PagesTest(WebCase):
         s, _, text = self.post("/s/server/config/apply", {"pending": pid})
         self.assertIn("The preview is old", text)
 
+    def test_turn_on_pq_secure(self):
+        self.store.add_user("server", "pqsecure")
+        self.store.build_profile("server", "pqsecure", None, "generate", "")
+        form = {"o." + o: "\n".join(optforms.join_args(a, o) for a in args) for o, args in
+                optforms.values_from_config(self.store.read_config("server"), self.store.opts).items()}
+        form.update({"externals": "vpn.example.com 1194 udp", "key_type": "mldsa87",
+                     "client_key_type": "mldsa65", "o.pq-level": "secure"})
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertIn("result: ok", text)
+        self.assertIn("create a new profile for each user", text)
+        pid = re.search(r"&quot;pending&quot;: &quot;([0-9a-f]+)&quot;", text).group(1)
+        s, _, text = self.post("/s/server/config/apply", {"pending": pid})
+        self.assertIn("The config is written", text)
+        self.assertIn("required by <code>pq-level secure</code>", text)
+        self.assertNotIn('name="client_key_type"', text)
+        self.assertEqual(self.store.client_key_type("server"), "mldsa87")
+
+    def rule_form(self, *rules, **extra):
+        """The posted config form of the server with these rule rows (field, type, value)."""
+        form = {"externals": "vpn.example.com 1194 udp", "key_type": "mldsa87", "client_key_type": "mldsa65",
+                "v.match": "1"}
+        for k, v in optforms.values_from_config(self.store.read_config("server"), self.store.opts).items():
+            if k != "client-cert-match":
+                form["o." + k] = "\n".join(optforms.join_args(a, k) for a in v)
+        for n, (field, typ, value) in enumerate(rules):
+            form.update({"v.match.%d.field" % n: field, "v.match.%d.type" % n: typ, "v.match.%d.value" % n: value})
+        form.update(extra)
+        return form
+
+    def test_config_page_shows_the_rule_editor(self):
+        cfg = self.store.read_config("server")
+        cfg.set_option("client-cert-match", [["ou", "exact", "Sales Dept"], ["san-dns", "domain", "vpn.example.com"]])
+        cfg.set_option("blocked-serials", [["/etc/noirvpn/blocked.txt"]])
+        self.store.write_config("server", cfg.render())
+        s, _, text = self.c.get("/s/server/config")
+        self.assertEqual(s, 200)
+        self.assertIn('name="v.match" value="1"', text)
+        self.assertIn('name="v.match.0.value" value="Sales Dept"', text)
+        self.assertIn('name="v.match.1.value" value="vpn.example.com"', text)
+        self.assertIn('name="v.match.2.value" value=""', text)
+        self.assertIn('<option value="san-dns" selected>', text)
+        self.assertIn('data-act="match-add"', text)
+        self.assertIn('data-act="match-remove"', text)
+        self.assertIn('<input name="o.blocked-serials" value="/etc/noirvpn/blocked.txt" class="mono">', text)
+        self.assertNotIn("Kept as they are", text)
+        self.assertNotRegex(text, r"\son[a-z]+\s*=")
+
+    def test_config_preview_shows_the_rule_lines(self):
+        form = self.rule_form(("ou", "exact", "Sales Dept"), ("san-dns", "domain", "vpn.example.com"),
+                              **{"o.blocked-serials": "/etc/noirvpn/blocked.txt"})
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertEqual(s, 200, text)
+        self.assertIn('+client-cert-match ou exact &quot;Sales Dept&quot;', text)
+        self.assertIn("+client-cert-match san-dns domain vpn.example.com", text)
+        self.assertIn("+blocked-serials /etc/noirvpn/blocked.txt", text)
+
+    def test_config_preview_with_a_bad_rule_is_refused(self):
+        form = self.rule_form(("cn", "exact", "Ann"), ("ou", "domain", "Staff"), ("dns", "exact", "x"))
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertEqual(s, 400)
+        self.assertIn("client-cert-match: rule 2: the type domain does not fit ou; use exact", text)
+        self.assertIn("client-cert-match: rule 3: unknown field &#x27;dns&#x27;", text.replace("&#39;", "&#x27;"))
+        # the form is shown again with the rows as typed
+        self.assertIn('name="v.match.0.value" value="Ann"', text)
+        self.assertIn('name="v.match.1.value" value="Staff"', text)
+        self.assertIn('<option value="dns" selected>dns</option>', text)
+        self.assertNotIn("Write the config", text)
+        self.assertNotIn("client-cert-match", self.store.read_config("server").render())
+
+    def test_config_preview_with_too_many_rules_is_refused(self):
+        form = self.rule_form(*[("cn", "exact", "n%d" % i) for i in range(33)])
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertEqual(s, 400)
+        self.assertIn("client-cert-match: at most 32 rules, got 33", text)
+
+    def test_config_form_without_the_editor_keeps_the_rules(self):
+        cfg = self.store.read_config("server")
+        cfg.set_option("client-cert-match", [["ou", "exact", "Staff"]])
+        self.store.write_config("server", cfg.render())
+        form = self.rule_form()
+        del form["v.match"]
+        form["o.verb"] = "4"
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertEqual(s, 200, text)
+        self.assertIn("+verb 4", text)
+        self.assertNotIn("-client-cert-match", text)
+
+    def test_config_rules_are_written(self):
+        ok, out = self.store.check_text("server", self.store.read_config("server").render() + "client-cert-match cn exact x\n")
+        if not ok and "client-cert-match" in out:
+            self.skipTest("this noirvpn does not know client-cert-match")
+        form = self.rule_form(("ou", "exact", "Sales Dept"), ("san-dns", "domain", "vpn.example.com"))
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertIn("result: ok", text)
+        pid = re.search(r"&quot;pending&quot;: &quot;([0-9a-f]+)&quot;", text).group(1)
+        s, _, text = self.post("/s/server/config/apply", {"pending": pid})
+        self.assertIn("The config is written", text)
+        self.assertEqual(self.store.read_config("server").get("client-cert-match"),
+                         [["ou", "exact", "Sales Dept"], ["san-dns", "domain", "vpn.example.com"]])
+        # the next form removes one rule and keeps the other
+        form = self.rule_form(("san-dns", "domain", "vpn.example.com"))
+        s, _, text = self.post("/s/server/config/preview", form)
+        self.assertIn("-client-cert-match ou exact", text)
+        pid = re.search(r"&quot;pending&quot;: &quot;([0-9a-f]+)&quot;", text).group(1)
+        self.post("/s/server/config/apply", {"pending": pid})
+        self.assertEqual(self.store.read_config("server").get("client-cert-match"),
+                         [["san-dns", "domain", "vpn.example.com"]])
+
     def test_config_error_blocks_apply(self):
         form = {"externals": "vpn.example.com", "o.server": "10.8.0.0 255.255.255.0", "o.proto": "bogus"}
         s, _, text = self.post("/s/server/config/preview", form)
@@ -554,7 +663,6 @@ class EssentialsWebTest(WebCase):
     def test_full_mode_when_unticked(self):
         self.login()
         f = {"name": "full", "externals": "vpn.example.com 1194 udp", "key_type": "ed25519"}
-        import optforms
         vals = optforms.defaults("full", self.etc)
         for k, v in vals.items():
             f["o." + k] = "\n".join(optforms.join_args(a) for a in v)
@@ -570,7 +678,6 @@ class EssentialsWebTest(WebCase):
         self.assertIn('<select name="clients">', text)
         before = self.store.read_config("srv").render()
         form = {"externals": "vpn.example.com 1194 udp", "clients": "noirvpn", "key_type": "ed25519"}
-        import optforms
         cfg = self.store.read_config("srv")
         for k, v in optforms.values_from_config(cfg, self.store.opts).items():
             form["o." + k] = "\n".join(optforms.join_args(a, k) for a in v)

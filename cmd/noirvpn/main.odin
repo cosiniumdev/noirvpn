@@ -11,6 +11,7 @@ import "core:strings"
 import _ "noir:platform/cpu"
 import "noir:platform/dco"
 import "noir:proto/config"
+import "noir:proto/ossl"
 
 main :: proc() {
 	when ODIN_OS == .Windows {
@@ -54,7 +55,12 @@ run :: proc(argv: []string) -> Exit {
 	switch cli.mode {
 	case .Version:
 		fmt.println(VERSION)
-		if dco.in_process_ready() {
+		st, fips_ok := fips_begin()
+		if !fips_ok {
+			return .Fips
+		}
+		fmt.println(fips_version_text(st))
+		if dco.in_process_ready() && !st.active {
 			fmt.printfln("data channel in this process: %s", dco_in_process_name())
 		}
 		return .Ok
@@ -84,8 +90,15 @@ run :: proc(argv: []string) -> Exit {
 		cli.name = "desktop"
 	}
 
+	// FIPS mode is known before any key or TLS context, and the config is
+	// built with its rules.
+	fips, fips_ok := fips_begin()
+	if !fips_ok {
+		return .Fips
+	}
 	off_load_config()
 	parsed := config.parse_args(plan.args)
+	parsed.fips = fips.active
 	cfg := config.build(parsed)
 	defer config.destroy(&cfg)
 
@@ -252,6 +265,7 @@ check_config :: proc(cfg: ^config.Config, settings: ^Settings, settings_ok: bool
 	defer config.report_destroy(&report)
 	text := config.format_report(&report)
 	fmt.print(text)
+	fmt.printfln("daemon: %s", fips_version_text(ossl.fips_status()))
 	if cfg.role == .Client || !config.ok(cfg) {
 		notes := format_settings_notes(settings)
 		fmt.print(notes)

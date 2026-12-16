@@ -18,6 +18,8 @@ import "noir:proto/ossl"
 // - the packet id in the epoch format: ids are 64 bits with the epoch on top
 //   (6.1), which would reach any limit at once, so we use the 48-bit counter of
 //   the current epoch key
+// - the FIPS format has a random counter: `Usage.pid` counts the packets of the
+//   epoch key instead
 // Epoch key usage restarts with the epoch. `reneg-bytes` and `reneg-pkts` count
 // over all epochs of a key id.
 //
@@ -43,7 +45,7 @@ BLOCK_COUNT_OVERHEAD :: 24
 usage_limit :: proc "contextless" (cipher: ossl.Aead_Cipher, format: Format) -> u64 {
 	switch cipher {
 	case .AES_128_GCM, .AES_256_GCM:
-		if format == .Epoch {
+		if format_has_epochs(format) {
 			return USAGE_LIMIT_FULL
 		}
 		return USAGE_LIMIT_BASELINE
@@ -132,7 +134,7 @@ rekey_check :: proc "contextless" (p: ^Rekey_Policy, established, now: time.Dura
 		return .Packets
 	}
 	switch p.format {
-	case .Epoch:
+	case .Epoch, .Fips:
 		if u.tx_epoch >= EPOCH_REKEY_AT {
 			return .Epoch_Limit
 		}

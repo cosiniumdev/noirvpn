@@ -3,11 +3,11 @@
 
 package engine
 
-import "core:crypto"
 import cnet "core:net"
 import "core:time"
 import "noir:bus"
 import "noir:proto/acl"
+import "noir:proto/ossl"
 import "noir:proto/push"
 
 // `allow-inbound` in the data path:
@@ -32,19 +32,30 @@ Acl_State :: struct {
 	lk:           Acl_Lookup,
 }
 
-acl_attach :: proc(d: ^Daemon) {
+// Makes the filter when the config has `allow-inbound` lines. False: it cannot
+// start because the crypto library gives no random bytes for the key of the
+// flow table. The caller must not run the tunnel without the filter then.
+// `random` is the source of the bytes (the crypto library when nil).
+acl_attach :: proc(d: ^Daemon, random: proc "contextless" (buf: []u8) -> bool = nil) -> bool {
 	cl := d.cfg
 	if len(cl.allow_inbound) == 0 {
-		return
+		return true
 	}
 	rules := acl_rule_list(cl)
 	seed: [16]u8
-	crypto.rand_bytes(seed[:])
+	// The key of the flow table hash: an attacker who knows it can make
+	// collisions. No other source takes the place of the crypto library.
+	source := random if random != nil else ossl.random_bytes
+	if !source(seed[:]) {
+		logf(.Error, "allow-inbound: the crypto library gives no random bytes for the flow table, so the filter cannot start")
+		return false
+	}
 	st := new(Acl_State)
 	acl.init(&st.a, rules, len(cl.acl_hosts), cl.acl_max_flows, seed)
 	acl_lookup_init(st, cl.acl_hosts)
 	d.acl = st
 	logf(.Info, "allow-inbound: %d rule(s), up to %d flows", len(rules), cl.acl_max_flows)
+	return true
 }
 
 acl_detach :: proc(d: ^Daemon) {

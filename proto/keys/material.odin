@@ -14,8 +14,11 @@ EXPORT_LEN :: 256
 
 // Size of the implicit IV in the baseline format.
 IMPLICIT_IV_LEN :: 8
-// Size of the epoch root key E1 (and of every later epoch key).
-EPOCH_KEY_LEN :: 32
+// Size of the epoch root key E1 (and of every later epoch key): the output size of
+// the hash of the chain.
+EPOCH_KEY_LEN :: 32 // SHA-256
+EPOCH_KEY_LEN_SHA384 :: 48
+EPOCH_KEY_MAX :: EPOCH_KEY_LEN_SHA384
 // Largest cipher key (AES-256, ChaCha20).
 MAX_KEY_LEN :: 32
 
@@ -28,12 +31,29 @@ HALF_LEN :: 128
 @(private)
 ZERO_CHECK_LEN :: 16
 
+// The epoch key chain (its KDF and hash). It is fixed for the whole connection.
+Epoch_Hash :: enum u8 {
+	Sha256, // `aead-epoch`: the OpenVPN 2.7 format, HKDF-Expand with SHA-256
+	Sha384, // `aead-epoch-sha384`: between noirvpn peers, HKDF-Expand with SHA-384
+	Kbkdf_Sha384, // `aead-epoch-fips`: KBKDF in counter mode with HMAC-SHA-384
+}
+
 // Key bytes of one direction.
 Dir_Material :: struct {
 	key:     [MAX_KEY_LEN]u8, // the first `key_len` bytes are the cipher key
 	key_len: int,
 	iv:      [IMPLICIT_IV_LEN]u8, // baseline format: implicit IV
-	e1:      [EPOCH_KEY_LEN]u8, // epoch format: root key of the chain
+	e1:      [EPOCH_KEY_MAX]u8, // epoch format: root key of the chain, see `epoch_root`
+	hash:    Epoch_Hash, // epoch format: the hash of the chain
+}
+
+// The root key E1 in the size that the hash of the chain needs.
+epoch_root :: proc "contextless" (d: ^Dir_Material) -> []u8 {
+	return d.e1[:epoch_key_len(d.hash)]
+}
+
+epoch_key_len :: proc "contextless" (h: Epoch_Hash) -> int {
+	return EPOCH_KEY_LEN if h == .Sha256 else EPOCH_KEY_LEN_SHA384
 }
 
 // What a peer needs for one key id.
@@ -45,8 +65,8 @@ Key_Material :: struct {
 // Splits the 256 exporter bytes for a peer in `role`.
 // A client sends with the first half and receives with the second; a server the
 // other way round. All three ranges (key, implicit IV, E1) are filled; the
-// connection's format picks one.
-derive_material :: proc(export: []u8, role: wire.Role, cipher: ossl.Aead_Cipher) -> (m: Key_Material, err: Error) {
+// connection's format picks one. `hash` selects the epoch key chain.
+derive_material :: proc(export: []u8, role: wire.Role, cipher: ossl.Aead_Cipher, hash := Epoch_Hash.Sha256) -> (m: Key_Material, err: Error) {
 	if len(export) != EXPORT_LEN {
 		return {}, .Bad_Export_Length
 	}
@@ -64,17 +84,18 @@ derive_material :: proc(export: []u8, role: wire.Role, cipher: ossl.Aead_Cipher)
 	if role == .Server {
 		send_half, recv_half = HALF_LEN, 0
 	}
-	fill_dir(&m.send, export[send_half:][:HALF_LEN], key_len)
-	fill_dir(&m.recv, export[recv_half:][:HALF_LEN], key_len)
+	fill_dir(&m.send, export[send_half:][:HALF_LEN], key_len, hash)
+	fill_dir(&m.recv, export[recv_half:][:HALF_LEN], key_len, hash)
 	return m, .None
 }
 
 @(private)
-fill_dir :: proc(d: ^Dir_Material, half: []u8, key_len: int) {
+fill_dir :: proc(d: ^Dir_Material, half: []u8, key_len: int, hash: Epoch_Hash) {
 	d.key_len = key_len
 	copy(d.key[:key_len], half[:key_len])
 	copy(d.iv[:], half[PART_LEN:][:IMPLICIT_IV_LEN])
-	copy(d.e1[:], half[:EPOCH_KEY_LEN])
+	d.hash = hash
+	copy(epoch_root(d), half)
 }
 
 @(private)

@@ -103,15 +103,16 @@ mss_text :: proc(mss4: int, allocator := context.temp_allocator) -> string {
 
 // MSS for the log of a server transport, before a client has come: baseline
 // data format. `epoch`: a client may use the epoch format (more bytes per
-// packet); the text says so if that changes the value. With `mssfix N mtu` the
-// value depends on the client address family (outer headers): then both values
-// are in the text.
-srv_mss_text :: proc(m: config.Mssfix, tun_mtu: int, tcp, epoch: bool, allocator := context.temp_allocator) -> string {
+// packet); the text says so if that changes the value. `fips`: every client uses
+// the FIPS format. With `mssfix N mtu` the value depends on the client address
+// family (outer headers): then both values are in the text.
+srv_mss_text :: proc(m: config.Mssfix, tun_mtu: int, tcp, epoch: bool, fips := false, allocator := context.temp_allocator) -> string {
 	frame := wire.FRAME_PREFIX_LEN if tcp else 0
-	v4 := mss.mss_ipv4(m, tun_mtu, tcp, false, crypt.packet_overhead(keys.Format.Baseline) + frame)
-	v6 := mss.mss_ipv4(m, tun_mtu, tcp, true, crypt.packet_overhead(keys.Format.Baseline) + frame)
+	base := crypt.packet_overhead(keys.Format.Fips if fips else keys.Format.Baseline)
+	v4 := mss.mss_ipv4(m, tun_mtu, tcp, false, base + frame)
+	v6 := mss.mss_ipv4(m, tun_mtu, tcp, true, base + frame)
 	less := 0
-	if epoch && v4 > 0 {
+	if epoch && !fips && v4 > 0 {
 		less = v4 - mss.mss_ipv4(m, tun_mtu, tcp, false, crypt.packet_overhead(keys.Format.Epoch) + frame)
 	}
 	if v4 == v6 {

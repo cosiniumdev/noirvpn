@@ -414,7 +414,9 @@ profile_attach :: proc(d: ^Daemon) -> bool {
 		logf(.Error, "out of memory")
 		return false
 	}
-	acl_attach(d)
+	if !acl_attach(d) {
+		return false
+	}
 	forward_attach(d)
 	return true
 }
@@ -863,6 +865,9 @@ build_session_config :: proc(d: ^Daemon, conn: ^config.Connection) -> session.Co
 		tls_max = d.set.tls_max,
 		tls_groups = d.set.groups,
 		ciphers = d.set.ciphers,
+		pq_secure = t.pq_level == .Secure,
+		fips_format = d.cfg.data_format == .Fips,
+		fips_tls = d.cfg.fips,
 		max_packet_size = d.cfg.max_packet_size,
 		tls_timeout = time.Duration(t.tls_timeout) * time.Second,
 		hand_window = time.Duration(t.hand_window) * time.Second,

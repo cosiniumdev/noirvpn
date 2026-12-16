@@ -1115,6 +1115,11 @@ test_client_new_options :: proc(t: ^testing.T) {
 	cfg = load_client("datapath udco\ndisable-dco\n")
 	expect_error(t, cfg.diags, 0, "conflicts with")
 	destroy(&cfg)
+	for url in ([]string{"tcp://127.0.0.1:5555", "ws://h/x", "tls+tcp://h:1", "inproc://x"}) {
+		cfg = load_client(strings.concatenate({"bus-control ", url, "\n"}, context.temp_allocator))
+		expect_error(t, cfg.diags, FIRST_EXTRA_LINE, "the bus is local only")
+		destroy(&cfg)
+	}
 
 	for bad in ([]string{"pq-mode maybe\n", "workers auto\n", "workers -1\n", "workers 65\n", "workers 1000\n", "workers many\n", "datapath kernel\n", "dco-socket\n", "dco-socket a b\n", "bus-events\n", "bus-events off extra\n", "bus-control /p mode 999\n", "bus-control /p colour red\n", "bus-control /p mode\n", "bus-allow user 1 read\n", "bus-allow uid 1 root\n", "bus-allow uid \"bad name!\" read\n", "bus-allow uid 1\n"}) {
 		c := load_client(bad)
@@ -1528,5 +1533,44 @@ test_client_tls_transport_sni :: proc(t: ^testing.T) {
 	destroy(&cfg)
 	cfg = load_client("tls-transport-key x.key\n")
 	expect_error(t, cfg.diags, 0, "applies to servers only")
+	destroy(&cfg)
+}
+
+@(test)
+test_client_pq_level :: proc(t: ^testing.T) {
+	cfg := load_client("")
+	testing.expect_value(t, cfg.client.tls.pq_level, Pq_Level.Default)
+	testing.expect(t, len(cfg.client.data_ciphers) > 1)
+	destroy(&cfg)
+
+	// `secure` sets every option that it covers, also from a wider list.
+	for extra in ([]string{"", "pq-mode prefer\n", "pq-mode require\n", "tls-groups X25519:SecP384r1MLKEM1024\n", "data-ciphers CHACHA20-POLY1305:AES-256-GCM\n", "tls-version-min 1.2\n"}) {
+		cfg = load_client(strings.concatenate({"pq-level secure\n", extra}, context.temp_allocator))
+		testing.expectf(t, !diags_have_error(cfg.diags), "%q: refused", extra)
+		c := &cfg.client
+		testing.expect_value(t, c.tls.pq_level, Pq_Level.Secure)
+		testing.expect_value(t, c.tls.pq_mode, Pq_Mode.Require)
+		testing.expect_value(t, c.tls.tls_groups, "SecP384r1MLKEM1024")
+		testing.expect_value(t, c.tls.version_min, Tls_Version.V1_3)
+		testing.expect(t, len(c.data_ciphers) == 1 && c.data_ciphers[0] == .Aes_256_Gcm)
+		destroy(&cfg)
+	}
+
+	// An option that rules out what it needs is an error.
+	Row :: struct {
+		extra, text: string,
+	}
+	for r in ([]Row {
+			{"pq-mode off\n", "pq-mode is off"},
+			{"tls-groups X25519MLKEM768\n", "does not include it"},
+			{"tls-version-max 1.2\n", "tls-version-max is 1.2"},
+			{"data-ciphers AES-128-GCM\n", "data-ciphers does not include it"},
+		}) {
+		cfg = load_client(strings.concatenate({"pq-level secure\n", r.extra}, context.temp_allocator))
+		expect_error(t, cfg.diags, FIRST_EXTRA_LINE, r.text)
+		destroy(&cfg)
+	}
+	cfg = load_client("pq-level high\n")
+	expect_error(t, cfg.diags, FIRST_EXTRA_LINE, "must be default or secure")
 	destroy(&cfg)
 }

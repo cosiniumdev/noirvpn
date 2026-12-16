@@ -95,6 +95,7 @@ Build :: struct {
 	transport_pins:   [dynamic][PIN_LEN]u8,
 	bus_allow:        [dynamic]Bus_Allow,
 	remote_cert_ku:   [dynamic]u16,
+	cert_match:       [dynamic]Client_Cert_Match,
 	iroutes:          [dynamic]Iroute,
 	iroutes6:         [dynamic]Iroute6,
 	push_remove:      [dynamic]string,
@@ -110,6 +111,11 @@ Build :: struct {
 	ping_exit_set:    bool,
 	datapath_set:     bool,
 	disable_dco:      bool,
+	// `data-ciphers` names without `?` (and not from DEFAULT), and the last
+	// directive that set the list.
+	ciphers_named:    bit_set[Cipher],
+	ciphers_at:       ^Directive,
+	fips:             bool,
 	mssfix_set:       bool,
 	dev_type:         string,
 	dev_set:          bool,
@@ -130,6 +136,7 @@ build :: proc(p: Parsed) -> Config {
 		parsed = p,
 	}
 	b := new_build(p.store, p.diags)
+	b.fips = p.fips
 	b.role, _ = detect_role(&b, p.directives)
 	if b.role == .None {
 		if !has_error(&b) {
@@ -236,6 +243,7 @@ new_build :: proc(store: ^Store, parse_diags: []Diagnostic) -> (b: Build) {
 	b.transport_pins.allocator = a
 	b.bus_allow.allocator = a
 	b.remote_cert_ku.allocator = a
+	b.cert_match.allocator = a
 	b.iroutes.allocator = a
 	b.iroutes6.allocator = a
 	b.push_remove.allocator = a

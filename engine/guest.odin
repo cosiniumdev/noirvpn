@@ -917,6 +917,8 @@ resolver_main :: proc(data: rawptr) {
 		sync.mutex_unlock(&rs.mu)
 		addrs, ok := guest_lookup(job)
 		delete(job.host)
+		// The lookup uses the temporary allocator of this thread, and only this thread can free it.
+		free_all(context.temp_allocator)
 		sync.mutex_lock(&rs.mu)
 		append(&rs.results, Res_Result{gen = job.gen, addrs = addrs, ok = ok, family = job.family})
 		sync.mutex_unlock(&rs.mu)

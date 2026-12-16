@@ -306,6 +306,8 @@ send_key_method :: proc(s: ^Session, now: Time) -> bool {
 		mtu           = s.cfg.iv_mtu_sent if s.cfg.iv_mtu_sent > 0 else s.cfg.iv_mtu,
 		ciphers       = s.ciphers[:s.ciphers_n],
 		proto         = s.cfg.iv_proto,
+		epoch_sha384  = offers_epoch_sha384(s),
+		epoch_fips    = s.cfg.fips_format,
 	}
 	sso_line: [SSO_MAX + 7]u8
 	extra: [1]string
@@ -611,6 +613,23 @@ handle_push_reply :: proc(s: ^Session, options: string, now: Time) {
 		fail(s, .Push, "the server pushed aead-epoch, which this client did not offer")
 		return
 	}
+	if .Aead_Epoch_Sha384 in po.protocol_flags && !offers_epoch_sha384(s) {
+		fail(s, .Push, "the server pushed aead-epoch-sha384, which this client did not offer")
+		return
+	}
+	if .Aead_Epoch_Fips in po.protocol_flags && !s.cfg.fips_format {
+		fail(s, .Push, "the server pushed aead-epoch-fips, which this client did not offer")
+		return
+	}
+	if card(po.protocol_flags & push.EPOCH_FLAGS) > 1 {
+		fail(s, .Push, "the server pushed more than one epoch data format")
+		return
+	}
+	if s.cfg.fips_format && (.Aead_Epoch_Fips not_in po.protocol_flags || res.cipher != .Aes_256_Gcm) {
+		// The server is not in FIPS mode and does not know the FIPS format.
+		fail(s, .Push, "FIPS mode: the server did not select the aead-epoch-fips data format with AES-256-GCM; it needs a noirvpn server with this format")
+		return
+	}
 	s.cipher = res.cipher
 	s.flags = po.protocol_flags
 	s.flags += {.Tls_Ekm}
@@ -646,6 +665,13 @@ handle_push_reply :: proc(s: ^Session, options: string, now: Time) {
 	push.push_assembler_init(&s.asm_, s.allocator)
 	ks.push_done = true
 	ks.push_req_on = false
+}
+
+// Does this client announce the SHA-384 key chain? An owner of the data channel
+// without epoch keys cannot run it.
+@(private)
+offers_epoch_sha384 :: proc "contextless" (s: ^Session) -> bool {
+	return s.cfg.pq_secure && !s.cfg.fips_format && (!s.cfg.ext_data || s.cfg.ext_epoch)
 }
 
 @(private)

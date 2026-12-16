@@ -4,6 +4,7 @@
 package ossl
 
 import "core:encoding/hex"
+import "core:log"
 import "core:testing"
 
 // Decodes a hex string into temp memory. Spaces and newlines are skipped.
@@ -37,4 +38,24 @@ expect_bytes :: proc(t: ^testing.T, got, want: []u8, what: string, loc := #calle
 		testing.expectf(t, false, "%s:\n  got  %s\n  want %s", what, string(g), string(w), loc = loc)
 	}
 	return ok
+}
+
+// FIPS mode (a `test-fips` run): the FIPS provider has no ChaCha20-Poly1305, so
+// a case with it is skipped, and the log says so.
+skip_chacha_fips :: proc(cipher: Aead_Cipher, loc := #caller_location) -> bool {
+	if cipher == .CHACHA20_POLY1305 && fips_mode() {
+		log.warnf("skipped in FIPS mode: the FIPS provider has no ChaCha20-Poly1305 (%v)", loc)
+		return true
+	}
+	return false
+}
+
+// FIPS mode: a TLS case that needs X25519 or X448 alone is skipped (the FIPS
+// provider has neither), and the log says so.
+skip_x25519_fips :: proc(what: string, loc := #caller_location) -> bool {
+	if fips_mode() {
+		log.warnf("skipped in FIPS mode: %s needs X25519, which the FIPS provider does not have (%v)", what, loc)
+		return true
+	}
+	return false
 }

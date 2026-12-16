@@ -194,3 +194,49 @@ ncp_client_check_cases :: proc(t: ^testing.T) {
 	_, err = ncp_client_check("AES-256-GCM", "AES-256-GCM", nil)
 	testing.expect_value(t, err, Ncp_Client_Error.Cipher_Not_Allowed)
 }
+
+// `aead-epoch-sha384` goes only to a client that announced it, and never together
+// with `aead-epoch`.
+@(test)
+negotiate_server_epoch_sha384 :: proc(t: ^testing.T) {
+	base :: "IV_VER=x\nIV_CIPHERS=AES-256-GCM\n"
+	Row :: struct {
+		info:  string,
+		allow: Protocol_Flags,
+		want:  Protocol_Flags,
+	}
+	rows := [?]Row {
+		// 1950 has bit 10, 926 does not.
+		{base + "IV_PROTO=926\nIV_NOIR_EPOCH=sha384\n", EPOCH_FLAGS, {.Aead_Epoch_Sha384}},
+		{base + "IV_PROTO=1950\nIV_NOIR_EPOCH=sha384\n", EPOCH_FLAGS, {.Aead_Epoch_Sha384}},
+		{base + "IV_PROTO=1950\n", EPOCH_FLAGS, {.Aead_Epoch}},
+		{base + "IV_PROTO=1950\n", {.Aead_Epoch_Sha384}, {}},
+		{base + "IV_PROTO=926\nIV_NOIR_EPOCH=sha384\n", {.Aead_Epoch}, {}},
+		{base + "IV_PROTO=926\nIV_NOIR_EPOCH=sha512\n", EPOCH_FLAGS, {}},
+		{base + "IV_PROTO=926\nIV_NOIR_EPOCH=\nIV_NOIR_EPOCH=sha384\n", EPOCH_FLAGS, {}},
+	}
+	for r in rows {
+		pi: Peer_Info
+		testing.expect_value(t, peer_info_parse(r.info, &pi), Error.None)
+		offer := Server_Offer {
+			ciphers = {.Aes_256_Gcm},
+			allow   = r.allow,
+		}
+		n := negotiate_server(&pi, "", &offer)
+		testing.expect_value(t, n.failure, Negotiation_Failure.None)
+		testing.expectf(t, n.flags & EPOCH_FLAGS == r.want, "%q with %v: %v", r.info, r.allow, n.flags)
+	}
+	// What the client builds is what the server reads.
+	buf: [256]u8
+	p := Peer_Info_Params {
+		version      = "x",
+		proto        = {.Data_V2},
+		epoch_sha384 = true,
+	}
+	s, err := peer_info_build(buf[:], &p)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, s, "IV_VER=x\nIV_PROTO=2\nIV_NOIR_EPOCH=sha384\n")
+	pi: Peer_Info
+	_ = peer_info_parse(s, &pi)
+	testing.expect(t, pi.epoch_sha384)
+}

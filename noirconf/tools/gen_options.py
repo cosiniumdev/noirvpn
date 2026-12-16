@@ -26,7 +26,7 @@ SECTIONS = {
 REPEAT = {
     "bus-allow", "ignore-unknown-option", "local", "push", "push-remove",
     "route", "route-ipv6", "setenv", "peer-fingerprint", "iroute",
-    "iroute-ipv6", "tls-crypt-v2",
+    "iroute-ipv6", "tls-crypt-v2", "client-cert-match",
 }
 
 GROUP_TITLES = [
@@ -53,14 +53,14 @@ GROUPS = {
         tls-transport-dev rcvbuf sndbuf keepalive ping ping-restart
         ping-timer-rem ping-exit explicit-exit-notify mode tls-server
         inactive session-timeout mark mtu-disc max-packet-size""".split(),
-    "identity": """ca cert key extra-certs crl-verify peer-keys peer-keys-mode
-        peer-passwords peer-fingerprint verify-client-cert verify-x509-name
+    "identity": """ca cert key extra-certs crl-verify blocked-serials peer-keys peer-keys-mode
+        peer-passwords peer-fingerprint verify-client-cert client-cert-match verify-x509-name
         remote-cert-tls remote-cert-eku remote-cert-ku auth-external auth-web
         askpass x509-username-field disable capath""".split(),
     "tls": """tls-crypt tls-crypt-v2 tls-crypt-v2-max-age tls-auth key-direction
         auth tls-groups tls-version-min tls-version-max tls-timeout
         hand-window tran-window reneg-bytes reneg-pkts reneg-sec data-ciphers
-        ncp-ciphers data-ciphers-fallback pq-mode allow-compression
+        ncp-ciphers data-ciphers-fallback pq-level pq-mode allow-compression
         replay-window""".split(),
     "datapath": """datapath dco-socket disable-dco workers""".split(),
     "bus": """bus-control bus-events bus-allow stats-interval""".split(),
@@ -69,7 +69,7 @@ GROUPS = {
 
 # Options that take a file or a path. The form shows them as paths.
 PATH_OPTIONS = {
-    "ca", "cert", "key", "crl-verify", "peer-keys", "peer-passwords",
+    "ca", "cert", "key", "crl-verify", "blocked-serials", "peer-keys", "peer-passwords",
     "tls-crypt", "tls-auth", "tls-crypt-v2", "extra-certs", "askpass",
     "client-config-dir", "ifconfig-pool-persist", "tls-transport-cert",
     "tls-transport-key", "dco-socket", "writepid", "config", "cd",
@@ -155,6 +155,8 @@ LABELS = {
     "extra-certs": "Extra chain certificates",
     "askpass": "Key passphrase file",
     "crl-verify": "Revocation list",
+    "blocked-serials": "Blocked certificate serials",
+    "client-cert-match": "Client certificate rules",
     "peer-keys": "Peers file",
     "peer-keys-mode": "How a CA and pins work together",
     "peer-passwords": "Password file",
@@ -177,6 +179,7 @@ LABELS = {
     "data-ciphers": "Data channel ciphers",
     "data-ciphers-fallback": "Fallback cipher",
     "ncp-ciphers": "Data channel ciphers (old name)",
+    "pq-level": "Post-quantum level",
     "pq-mode": "Post-quantum key exchange",
     "tls-groups": "Key exchange groups",
     "tls-version-min": "Lowest TLS version",
@@ -221,6 +224,7 @@ CHOICES = {
     "proto": ["udp", "tcp-server", "tls-server"],
     "verify-client-cert": ["require", "optional", "none"],
     "peer-keys-mode": ["pin", "both", "either"],
+    "pq-level": ["default", "secure"],
     "pq-mode": ["off", "prefer", "require"],
     "tls-version-min": ["1.2", "1.3"],
     "tls-version-max": ["1.2", "1.3"],
@@ -232,12 +236,13 @@ CHOICES = {
 }
 
 # Options that the form shows as a dropdown of their CHOICES.
-DROPDOWN = {"proto", "verify-client-cert", "peer-keys-mode", "pq-mode", "tls-version-min",
+DROPDOWN = {"proto", "verify-client-cert", "peer-keys-mode", "pq-level", "pq-mode", "tls-version-min",
             "tls-version-max", "key-direction", "remote-cert-tls", "verb"}
 
 # Own dropdown entries: [value, text]. The first has the value "" and means "no line".
 DROPDOWN_ENTRIES = {
     "proto": [["", "Default (UDP)"], ["udp", "UDP"], ["tcp-server", "TCP"]],
+    "pq-level": [["", "Default"], ["secure", "Secure (ML-DSA-87 keys only)"]],
     "verb": [
         ["", "Default (1: warnings and main events)"],
         ["0", "0: errors only"],
@@ -252,7 +257,7 @@ DROPDOWN_ENTRIES = {
 CIPHERS = ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]
 
 # Options that the form shows in its own way.
-VIRTUAL = {"datapath": "dco", "data-ciphers": "ciphers"}
+VIRTUAL = {"datapath": "dco", "data-ciphers": "ciphers", "client-cert-match": "match"}
 
 
 def parse_arity(text):
