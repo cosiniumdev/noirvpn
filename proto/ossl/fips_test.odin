@@ -188,7 +188,9 @@ fips_refused_group_list :: proc(t: ^testing.T) {
 fips_status_fields :: proc(t: ^testing.T) {
 	st := fips_status()
 	testing.expect(t, st.library_version != "", "library version")
-	testing.expect(t, strings.has_prefix(st.library_version, "3.") || NOIR_CRYPTO == "awslc", st.library_version)
+	// OpenSSL reports a short dotted version such as "3.5.10" or "4.1.1".
+	short_ver := len(st.library_version) >= 3 && st.library_version[0] >= '3' && st.library_version[0] <= '9' && st.library_version[1] == '.' && !strings.contains(st.library_version, " ")
+	testing.expect(t, short_ver || NOIR_CRYPTO == "awslc", st.library_version)
 	if fips_mode() {
 		name: [64]u8
 		ver: [64]u8

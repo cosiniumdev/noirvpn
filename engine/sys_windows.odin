@@ -87,14 +87,29 @@ ERROR_PATH_NOT_FOUND :: 3
 ERROR_ACCESS_DENIED :: 5
 
 crl_stat :: proc(path: string) -> Crl_Stat {
-	data: win.WIN32_FILE_ATTRIBUTE_DATA
-	if !win.GetFileAttributesExW(win.utf8_to_wstring(path, context.temp_allocator), win.GetFileExInfoStandard, &data) {
+	// Open a metadata handle so we also get the NTFS file index.
+	h := win.CreateFileW(
+		win.utf8_to_wstring(path, context.temp_allocator),
+		0,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_FLAG_BACKUP_SEMANTICS,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {
+		return {}
+	}
+	defer win.CloseHandle(h)
+	info: win.BY_HANDLE_FILE_INFORMATION
+	if !win.GetFileInformationByHandle(h, &info) {
 		return {}
 	}
 	// A FILETIME counts 100 ns steps.
-	t := i64(data.ftLastWriteTime.dwHighDateTime) << 32 | i64(data.ftLastWriteTime.dwLowDateTime)
-	size := i64(data.nFileSizeHigh) << 32 | i64(data.nFileSizeLow)
-	return Crl_Stat{ok = true, mtime_ns = t * 100, size = size}
+	t := i64(info.ftLastWriteTime.dwHighDateTime) << 32 | i64(info.ftLastWriteTime.dwLowDateTime)
+	size := i64(info.nFileSizeHigh) << 32 | i64(info.nFileSizeLow)
+	ino := u64(info.nFileIndexHigh) << 32 | u64(info.nFileIndexLow)
+	return Crl_Stat{ok = true, mtime_ns = t * 100, size = size, ino = ino}
 }
 
 // Why `path` cannot be read, for the log.

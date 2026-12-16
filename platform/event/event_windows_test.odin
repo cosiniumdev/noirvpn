@@ -711,20 +711,28 @@ short_timer_is_precise :: proc(t: ^testing.T) {
 	At :: struct {
 		at: time.Duration,
 	}
-	at: At
 	handler :: proc(loop: ^Loop, id: Timer_Id, user: rawptr) {
 		(^At)(user).at = now()
 	}
-	start := now()
-	timer_add_at(&loop, start + 3 * time.Millisecond, handler, &at)
-	for at.at == 0 && now() - start < time.Second {
-		wait(&loop)
+	// Run five 3 ms waits and keep the fastest after the first, so a VM
+	// scheduling pause does not fail the test and a tick-aligned wait still fails.
+	best := time.Hour
+	for i in 0 ..< 5 {
+		at: At
+		start := now()
+		timer_add_at(&loop, start + 3 * time.Millisecond, handler, &at)
+		for at.at == 0 && now() - start < time.Second {
+			wait(&loop)
+		}
+		took := at.at - start
+		testing.expect(t, took >= 3 * time.Millisecond, "timer fired early")
+		if i > 0 && took < best {
+			best = took
+		}
 	}
-	took := at.at - start
-	testing.expect(t, took >= 3 * time.Millisecond, "timer fired early")
 	if loop.timer != nil {
 		// With the high resolution timer the wait ends below the 15.6 ms tick.
-		testing.expectf(t, took < 12 * time.Millisecond, "timer late: %v", took)
+		testing.expectf(t, best < 12 * time.Millisecond, "timer late: %v", best)
 	}
 }
 

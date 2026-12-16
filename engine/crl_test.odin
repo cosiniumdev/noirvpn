@@ -186,11 +186,12 @@ test_crl_dir_check :: proc(t: ^testing.T) {
 	long := strings.repeat("9", 5000, context.temp_allocator)
 	testing.expect(t, crl_dir_check(long, 0, &cs))
 	testing.expect(t, crl_dir_check("", 0, &cs))
-	// A directory that is not there (the directory, not the serial file) is no
-	// reason to accept: ENOENT is the only pass, and here the directory is
-	// missing, which the start check prevents.
-	cs.path = "/dev/null"
+	// A file used as the directory fails with ENOTDIR (or ERROR_PATH_NOT_FOUND
+	// on Windows) and must refuse the certificate.
+	_ = os.write_entire_file(file, nil)
+	cs.path = file
 	testing.expect(t, crl_dir_check("1", 0, &cs), "ENOTDIR is not a pass")
+	os.remove(file)
 }
 
 // ---- the lost list, with a real file ----
