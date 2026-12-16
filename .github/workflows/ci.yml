@@ -138,7 +138,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -sSfL -o wintun.zip "https://www.wintun.net/builds/wintun-$WINTUN_VERSION.zip"
           echo "$WINTUN_SHA256  wintun.zip" | sha256sum -c -
-          unzip -q -o wintun.zip
+          "$SYSTEMROOT/System32/tar.exe" -xf wintun.zip
 
       - name: Build distribution (Windows)
         if: runner.os == 'Windows'
