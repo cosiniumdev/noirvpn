@@ -7,6 +7,7 @@ package profiles
 import "core:mem"
 import "core:os"
 import "core:strings"
+import win "core:sys/windows"
 
 // _secret_read checks the file type and size. Windows has no mode bits (the
 // access list decides) and the app does not read it (secret_file_read warns).
@@ -52,6 +53,16 @@ _secret_read :: proc(path: string, read: bool, allocator: mem.Allocator) -> (dat
 		return nil, .Too_Large
 	}
 	return buf[:n], .None
+}
+
+// make_new_dir makes the folder `path`. `exists` is true when something is
+// already there. (os.make_directory accepts a folder that exists.)
+@(private)
+make_new_dir :: proc(path: string) -> (made, exists: bool) {
+	if win.CreateDirectoryW(win.utf8_to_wstring(path, context.temp_allocator), nil) {
+		return true, false
+	}
+	return false, win.GetLastError() == win.ERROR_ALREADY_EXISTS
 }
 
 @(private)

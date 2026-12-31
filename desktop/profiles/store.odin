@@ -377,12 +377,12 @@ create :: proc(s: Store, tmpl: Meta, text: string, allocator: mem.Allocator) -> 
 		crypto.rand_bytes(rnd[:])
 		hex_id := hex.encode(rnd[:], context.temp_allocator)
 		copy(buf[:], hex_id)
-		err := os.make_directory(file_path(s, string(buf[:]), ""), DIR_MODE)
-		if err == nil {
-			made = true
+		exists: bool
+		made, exists = make_new_dir(file_path(s, string(buf[:]), ""))
+		if made {
 			break
 		}
-		if err != .Exist {
+		if !exists {
 			return
 		}
 	}

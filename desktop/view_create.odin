@@ -720,6 +720,26 @@ choices :: proc(app: ^App, labels: []string, selected: int, x0: i32 = 0) -> int 
 	return hit
 }
 
+// choice_grid draws choices in a table of `cols` columns, row by row, so long
+// labels stay inside the group; it returns the one clicked, or -1.
+choice_grid :: proc(app: ^App, labels: []string, selected: int, cols := 2) -> int {
+	hit := -1
+	for i := 0; i < len(labels); i += cols {
+		if i > 0 {
+			gap(app, 6)
+		}
+		rr := inner(app, ui.FIELD_H)
+		cw := (rr.w - i32(cols - 1) * 6) / i32(cols)
+		for c in 0 ..< min(cols, len(labels) - i) {
+			k := i + c
+			if ui.choice(&app.u, {rr.x + i32(c) * (cw + 6), rr.y, cw, rr.h}, labels[k], k == selected) && k != selected {
+				hit = k
+			}
+		}
+	}
+	return hit
+}
+
 // form_groups draws the groups of the form. In the profile view (`stored`)
 // the key group shows the pin of the key in place of the key type choice.
 form_groups :: proc(app: ^App, stored: bool) {
@@ -772,7 +792,7 @@ form_groups :: proc(app: ^App, stored: bool) {
 	} else {
 		field_label(app, "Key type")
 		labels := KEY_LABEL
-		if k := choices(app, slice.enumerated_array(&labels), int(f.key_type)); k >= 0 {
+		if k := choice_grid(app, slice.enumerated_array(&labels), int(f.key_type)); k >= 0 {
 			f.key_type = Key_Type(k)
 		}
 	}

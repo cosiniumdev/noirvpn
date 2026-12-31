@@ -4,7 +4,7 @@
 package engine
 
 import "noir:bus"
-import "noir:platform/event"
+import ev "noir:platform/event"
 
 // What the client engine needs from its host program, and what it gives back.
 // The engine has no bus, signals, terminal or exit. The host (daemon or library
@@ -32,7 +32,7 @@ Host :: struct {
 	control_on:   proc(user: rawptr) -> bool,
 	// The event loop exists: the host may watch its own descriptors in it.
 	// False stops the start.
-	loop_ready:   proc(user: rawptr, loop: ^event.Loop) -> bool,
+	loop_ready:   proc(user: rawptr, loop: ^ev.Loop) -> bool,
 	// Before the records of an earlier run are cleaned up: the host creates the
 	// folders it owns.
 	prepare_state: proc(user: rawptr),

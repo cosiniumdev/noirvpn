@@ -470,14 +470,8 @@ view_key_request :: proc(app: ^App) {
 		field_error(app, cn_err)
 		gap(app, 12)
 		field_label(app, "Key type")
-		for label, k in REQ_KEY_LABELS {
-			if k > 0 {
-				gap(app, 6)
-			}
-			rr = inner(app, ui.FIELD_H)
-			if ui.choice(u, rr, label, k == kr.key_type) {
-				kr.key_type = k
-			}
+		if k := choice_grid(app, REQ_KEY_LABELS[:], kr.key_type); k >= 0 {
+			kr.key_type = k
 		}
 		gap(app, 8)
 		group_caption(app, REQ_TYPE_CAPTION)

@@ -18,6 +18,21 @@ expect_mode :: proc(t: ^testing.T, path: string, mode: os.Permissions, loc := #c
 }
 
 @(test)
+test_make_new_dir :: proc(t: ^testing.T) {
+	d := test_dir(t)
+	defer test_dir_remove(d)
+	p, _ := os.join_path({d, "new"}, context.temp_allocator)
+	made, exists := make_new_dir(p)
+	testing.expect(t, made && !exists)
+	expect_mode(t, p, DIR_MODE)
+	made, exists = make_new_dir(p)
+	testing.expect(t, !made && exists, "a folder that exists is refused")
+	q, _ := os.join_path({d, "none", "new"}, context.temp_allocator)
+	made, exists = make_new_dir(q)
+	testing.expect(t, !made && !exists, "a missing parent is not reported as existing")
+}
+
+@(test)
 test_store_open :: proc(t: ^testing.T) {
 	s := store_open("/x/y")
 	testing.expect_value(t, s.dir, "/x/y")

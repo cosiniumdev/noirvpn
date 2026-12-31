@@ -72,6 +72,17 @@ _secret_read :: proc(path: string, read: bool, allocator: mem.Allocator) -> (dat
 	return buf[:n], .None
 }
 
+// make_new_dir makes the folder `path` with mode 0700. `exists` is true when
+// something is already there. (os.make_directory accepts a folder that exists.)
+@(private)
+make_new_dir :: proc(path: string) -> (made, exists: bool) {
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	if posix.mkdir(cpath, {.IRUSR, .IWUSR, .IXUSR}) == .OK {
+		return true, false
+	}
+	return false, posix.errno() == .EEXIST
+}
+
 @(private)
 _secret_warning :: proc(path: string) -> string {
 	return ""

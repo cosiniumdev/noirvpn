@@ -235,7 +235,7 @@ FIPS mode is required but its start checks failed.
 `
 }
 
-VERSION_NUMBER :: "0.2.4-dev"
+VERSION_NUMBER :: "0.2.5-dev"
 // The data path is not part of the banner: the start line names the one in use.
 when ODIN_OS == .Windows {
 	VERSION :: "noirvpn " + VERSION_NUMBER + " (client, Windows)"

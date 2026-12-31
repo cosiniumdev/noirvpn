@@ -35,7 +35,7 @@ path_exists :: proc(path: string) -> bool {
 write_new_config :: proc(path, text: string) -> bool {
 	dir, _ := os.split_path(path)
 	if dir != "" {
-		if err := os.make_directory_all(dir); err != nil && err != .Exist {
+		if err := os.make_directory_all(dir); err != nil {
 			eprint("noirvpn: cannot create the folder %s: %v", dir, err)
 			return false
 		}
